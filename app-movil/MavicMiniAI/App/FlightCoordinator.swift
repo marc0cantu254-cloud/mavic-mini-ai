@@ -244,6 +244,30 @@ public final class FlightCoordinator: ObservableObject {
         objectWillChange.send()
     }
 
+    public func cycleSpeedProfile() {
+        stateMachine.cycleSpeedProfile()
+        actionMessage = "Modo de velocidad: \(stateMachine.speedProfile.rawValue) (Tope \(String(format: "%.2f", stateMachine.maxSpeedMS)) m/s)"
+        objectWillChange.send()
+    }
+
+    public func adjustSpeed(makeFaster: Bool) {
+        stateMachine.adjustSpeedLimit(makeFaster: makeFaster)
+        actionMessage = "Velocidad maxima ajustada a \(String(format: "%.2f", stateMachine.maxSpeedMS)) m/s (\(stateMachine.speedProfile.rawValue))"
+        objectWillChange.send()
+    }
+
+    public func toggleInvertPitch() {
+        stateMachine.toggleInvertPitch()
+        actionMessage = stateMachine.invertPitchAxis ? "Eje Avance/Retroceso INVERTIDO" : "Eje Avance/Retroceso NORMAL"
+        objectWillChange.send()
+    }
+
+    public func toggleInvertYawRoll() {
+        stateMachine.toggleInvertYawRoll()
+        actionMessage = stateMachine.invertYawRollAxis ? "Eje Giro Izq/Der INVERTIDO" : "Eje Giro Izq/Der NORMAL"
+        objectWillChange.send()
+    }
+
     public func toggleArm() {
         if isArmed {
             stateMachine.virtualStickManager.stopVirtualStickLoop { [weak self] ok in

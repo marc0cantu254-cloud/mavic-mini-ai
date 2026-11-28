@@ -25,6 +25,31 @@ public enum MavicMiniConstants {
     public static let djiRCStickMaxRawValue: Double = 660.0
 }
 
+/// Perfiles de Velocidad de Vuelo (seleccionables en vivo desde el HUD)
+public enum FlightSpeedProfile: String, CaseIterable, Identifiable {
+    case cine   = "CINE (Lento)"
+    case normal = "NORMAL"
+    case sport  = "RAPIDO"
+
+    public var id: String { rawValue }
+
+    public var defaultSpeedMS: Double {
+        switch self {
+        case .cine:   return 0.30
+        case .normal: return 0.55
+        case .sport:  return 0.85
+        }
+    }
+
+    public var maxYawRateDegS: Double {
+        switch self {
+        case .cine:   return 22.0
+        case .normal: return 34.0
+        case .sport:  return 45.0
+        }
+    }
+}
+
 /// Modos de la Maquina de Estados de Vuelo
 public enum FlightMode: String, CaseIterable, Identifiable {
     case manualIdle    = "MANUAL / HOVER (PILOTO)"

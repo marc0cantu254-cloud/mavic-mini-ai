@@ -19,15 +19,14 @@ public enum FlightMath {
         return (1.0 - expo) * x + expo * (x * x * x)
     }
 
-    /// Estima la distancia real en metros a una persona segun la altura relativa de su bounding box
+    /// Estima la distancia real en metros a una persona en rango cercano/medio (calibrado para 1.5m @ bboxH = 0.58)
     public static func estimatePersonDistanceMeters(
         bboxHeightRatio: Double,
         personRealHeightM: Double = 1.72
     ) -> Double {
-        let safeH = max(0.025, min(0.95, bboxHeightRatio))
-        let vfovRad = MavicMiniConstants.verticalFOVDeg * .pi / 180.0
-        let focalNorm = 0.5 / tan(vfovRad * 0.5) // ~1.193
-        let dist = (personRealHeightM * focalNorm) / safeH
+        let safeH = max(0.05, min(0.95, bboxHeightRatio))
+        // Calibracion practica en campo (encuadre de dron a corta/media distancia: h=0.58 -> 1.5m)
+        let dist = 0.87 / safeH
         return (dist * 10.0).rounded() / 10.0
     }
 
@@ -188,74 +187,81 @@ public final class PIDAxisController {
 }
 
 /// Coordinador de 4 ejes + Gimbal para el Mavic Mini 1
+/// Calibrado por defecto para mantener 1.5 metros de distancia (targetPersonHeightRatio = 0.58)
+/// y adaptar la velocidad del dron a la velocidad de la persona.
 public final class DroneFlightController {
-    public static let minTargetHeightRatio: Double = 0.08 // ~25.5 metros (muy lejos)
-    public static let maxTargetHeightRatio: Double = 0.36 // ~5.7 metros (cerca)
+    public static let minTargetHeightRatio: Double = 0.12 // ~7.2 metros (lejos)
+    public static let maxTargetHeightRatio: Double = 0.78 // ~1.1 metros (muy cerca)
 
     public private(set) var targetPersonHeightRatio: Double
-    public var currentGimbalPitchDeg: Double = -14.0
+    public var currentGimbalPitchDeg: Double = -10.0
+    public var maxSpeedLimitMS: Double = 0.55
+    public var maxYawLimitDegS: Double = 34.0
+    public var invertPitchAxis: Bool = false
+    public var invertYawRollAxis: Bool = false
+    private var prevBboxH: Double?
 
     public let yawPID: PIDAxisController
     public let pitchPID: PIDAxisController
     public let rollPID: PIDAxisController
     public let gimbalPID: PIDAxisController
 
-    public init(targetPersonHeightRatio: Double = 0.18) {
+    public init(targetPersonHeightRatio: Double = 0.58) {
         self.targetPersonHeightRatio = max(
             Self.minTargetHeightRatio,
             min(Self.maxTargetHeightRatio, targetPersonHeightRatio)
         )
 
         self.yawPID = PIDAxisController(
-            kp: 78.0,
-            ki: 1.8,
-            kd: 12.0,
-            deadband: 0.038,
+            kp: 68.0,
+            ki: 1.2,
+            kd: 14.0,
+            deadband: 0.045,
             outputMin: -MavicMiniConstants.maxSafeYawRateDegS,
             outputMax: MavicMiniConstants.maxSafeYawRateDegS,
-            emaAlpha: 0.32,
-            dAlpha: 0.22,
-            expo: 0.28,
-            maxSlewPerSec: 75.0
+            emaAlpha: 0.35,
+            dAlpha: 0.25,
+            expo: 0.25,
+            maxSlewPerSec: 70.0
         )
 
         self.pitchPID = PIDAxisController(
-            kp: 3.4,
-            ki: 0.10,
-            kd: 0.55,
-            deadband: 0.022,
-            outputMin: -0.60,
+            kp: 2.6,
+            ki: 0.05,
+            kd: 0.65,
+            deadband: 0.035,
+            outputMin: -MavicMiniConstants.maxSafeAutonomousSpeedMS,
             outputMax: MavicMiniConstants.maxSafeAutonomousSpeedMS,
-            emaAlpha: 0.26,
-            dAlpha: 0.20,
-            expo: 0.22,
-            maxSlewPerSec: 0.95
+            emaAlpha: 0.32,
+            dAlpha: 0.25,
+            expo: 0.20,
+            maxSlewPerSec: 1.10
         )
 
         self.rollPID = PIDAxisController(
-            kp: 0.95,
+            kp: 0.85,
             ki: 0.0,
-            kd: 0.18,
-            deadband: 0.055,
+            kd: 0.20,
+            deadband: 0.060,
             outputMin: -0.45,
             outputMax: 0.45,
-            emaAlpha: 0.25,
-            dAlpha: 0.20,
-            expo: 0.35,
-            maxSlewPerSec: 0.75
+            emaAlpha: 0.28,
+            dAlpha: 0.22,
+            expo: 0.30,
+            maxSlewPerSec: 0.80
         )
 
         self.gimbalPID = PIDAxisController(
-            kp: 26.0,
+            kp: 22.0,
             ki: 0.0,
-            kd: 4.5,
-            deadband: 0.045,
-            outputMin: -20.0,
-            outputMax: 20.0,
+            kd: 4.0,
+            deadband: 0.050,
+            outputMin: -18.0,
+            outputMax: 18.0,
             emaAlpha: 0.30,
             dAlpha: 0.25,
             expo: 0.20,
-            maxSlewPerSec: 38.0
+            maxSlewPerSec: 35.0
         )
     }
 
@@ -265,7 +271,8 @@ public final class DroneFlightController {
 
     @discardableResult
     public func adjustFollowDistance(makeFarther: Bool) -> Double {
-        let step = makeFarther ? -0.03 : +0.03
+        // Ajustar distancia en pasos comodos (~0.25m cerca de 1.5m)
+        let step = makeFarther ? -0.05 : +0.05
         targetPersonHeightRatio = max(
             Self.minTargetHeightRatio,
             min(Self.maxTargetHeightRatio, targetPersonHeightRatio + step)
@@ -278,30 +285,68 @@ public final class DroneFlightController {
         pitchPID.reset()
         rollPID.reset()
         gimbalPID.reset()
+        prevBboxH = nil
     }
 
-    /// Calcula vector coordinado de seguimiento "Sigueme" de largo alcance
+    /// Seguimiento a 1.5m con enclavamiento cuando estas quieto y velocidad proporcional a la tuya
     public func computeFollowPerson(
         cx: Double,
         cy: Double,
         bboxH: Double,
+        vx: Double = 0.0,
+        vy: Double = 0.0,
         dt: Double
     ) -> VirtualStickCommand {
-        let errorX = cx - 0.5
-        let yawCmd = yawPID.update(rawError: errorX, dt: dt)
-        let rollCmd = rollPID.update(rawError: errorX, dt: dt)
+        let safeDt = max(1e-3, dt)
+        let dirSign = invertYawRollAxis ? -1.0 : 1.0
+        let pitchSign = invertPitchAxis ? -1.0 : 1.0
 
-        let scaleRef = max(0.12, targetPersonHeightRatio)
-        let normalizedSizeError = (targetPersonHeightRatio - bboxH) / scaleRef
-        var pitchCmd = pitchPID.update(rawError: normalizedSizeError * 0.22, dt: dt)
+        // Velocidad radial aparente (que tan rapido te alejas o acercas)
+        let dhDt: Double
+        if let prevH = prevBboxH {
+            dhDt = (bboxH - prevH) / safeDt
+        } else {
+            dhDt = 0.0
+        }
+        prevBboxH = bboxH
 
-        if abs(errorX) > 0.30 && pitchCmd > 0.0 {
-            pitchCmd *= 0.40
+        let errorX = (cx - 0.5) * dirSign
+        var yawCmd = yawPID.update(rawError: errorX, dt: safeDt)
+        var rollCmd = rollPID.update(rawError: errorX, dt: safeDt)
+
+        // Feed-forward de velocidad lateral de la persona: si te mueves rapido de lado, reacciona a tu velocidad
+        yawCmd += (vx * dirSign) * 24.0
+        rollCmd += (vx * dirSign) * 0.35
+
+        // Error de distancia respecto a 1.5m (targetPersonHeightRatio = 0.58)
+        let sizeError = targetPersonHeightRatio - bboxH
+        let personIsStill = abs(vx) < 0.06 && abs(dhDt) < 0.04
+        let withinHoldZone = abs(sizeError) < 0.045 // ~1.38m a 1.63m
+
+        var pitchCmd: Double
+        if withinHoldZone && personIsStill {
+            // Si te quedas quieto a ~1.5 metros, el dron se clava en hover (0.0 m/s)
+            pitchPID.reset()
+            pitchCmd = 0.0
+            if abs(errorX) < 0.055 {
+                yawCmd = 0.0
+                rollCmd = 0.0
+            }
+        } else {
+            // Combinar error de posicion + feed-forward de tu velocidad de alejamiento (-dhDt)
+            let velocityFeedForward = (-dhDt) * 0.55
+            let rawPitch = pitchPID.update(rawError: sizeError * 0.55, dt: safeDt) + velocityFeedForward
+            pitchCmd = rawPitch * pitchSign
         }
 
-        let errorY = 0.52 - cy
-        let gimbalRate = gimbalPID.update(rawError: errorY, dt: dt)
-        currentGimbalPitchDeg = max(-80.0, min(0.0, currentGimbalPitchDeg + gimbalRate * dt))
+        // Aplicar limites del Modo de Velocidad seleccionado por el usuario (Cine / Normal / Sport)
+        pitchCmd = max(-maxSpeedLimitMS, min(maxSpeedLimitMS, pitchCmd))
+        rollCmd = max(-maxSpeedLimitMS * 0.7, min(maxSpeedLimitMS * 0.7, rollCmd))
+        yawCmd = max(-maxYawLimitDegS, min(maxYawLimitDegS, yawCmd))
+
+        let errorY = 0.50 - cy
+        let gimbalRate = gimbalPID.update(rawError: errorY, dt: safeDt)
+        currentGimbalPitchDeg = max(-80.0, min(0.0, currentGimbalPitchDeg + gimbalRate * safeDt))
 
         return VirtualStickCommand(
             pitch: (pitchCmd * 1000).rounded() / 1000,

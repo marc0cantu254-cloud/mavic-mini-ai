@@ -227,10 +227,10 @@ struct TacticalHUDView: View {
             }
             Text(snap.statusBanner).font(.caption)
             Text(String(
-                format: "ALT %.1fm | HDG %.0f° | Escudo %.0f%% | Meta Sigueme ~%.1fm | %@",
+                format: "ALT %.1fm | VelMax %.2fm/s (%@) | Meta Sigueme ~%.1fm | %@",
                 coordinator.telemetry.altitudeM,
-                coordinator.telemetry.headingDeg,
-                snap.frontalHazardScore * 100,
+                machine.maxSpeedMS,
+                machine.speedProfile.rawValue,
                 snap.targetFollowDistM,
                 coordinator.connectionStatus
             ))
@@ -278,8 +278,9 @@ struct TacticalHUDView: View {
 
             Spacer(minLength: 8)
 
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 modeRow(snap)
+                speedAndCalibrationRow
                 utilityRow
                 panicButton
             }
@@ -311,6 +312,24 @@ struct TacticalHUDView: View {
                 .background(current == mode ? Color.green : Color.black.opacity(0.6))
                 .foregroundColor(.white)
                 .cornerRadius(8)
+        }
+    }
+
+    private var speedAndCalibrationRow: some View {
+        HStack(spacing: 5) {
+            utilityButton("Modo:\(machine.speedProfile == .cine ? "CINE" : (machine.speedProfile == .normal ? "NORM" : "SPORT"))", color: .indigo) {
+                coordinator.cycleSpeedProfile()
+            }
+            utilityButton("Vel -", color: .cyan) { coordinator.adjustSpeed(makeFaster: false) }
+            utilityButton("Vel +", color: .cyan) { coordinator.adjustSpeed(makeFaster: true) }
+            utilityButton(
+                machine.invertPitchAxis ? "Avance:INV" : "Inv.Avance",
+                color: machine.invertPitchAxis ? .orange : .gray
+            ) { coordinator.toggleInvertPitch() }
+            utilityButton(
+                machine.invertYawRollAxis ? "Giro:INV" : "Inv.Giro",
+                color: machine.invertYawRollAxis ? .orange : .gray
+            ) { coordinator.toggleInvertYawRoll() }
         }
     }
 

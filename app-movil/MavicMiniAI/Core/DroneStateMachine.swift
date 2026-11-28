@@ -25,6 +25,10 @@ public final class DroneStateMachine: ObservableObject {
 
     @Published public private(set) var mode: FlightMode = .manualIdle
     @Published public private(set) var latestSnapshot: StateMachineSnapshot
+    @Published public private(set) var speedProfile: FlightSpeedProfile = .normal
+    @Published public private(set) var maxSpeedMS: Double = 0.55
+    @Published public private(set) var invertPitchAxis: Bool = false
+    @Published public private(set) var invertYawRollAxis: Bool = false
 
     public let patrolSideMeters: Double
     public let controller: DroneFlightController
@@ -37,7 +41,7 @@ public final class DroneStateMachine: ObservableObject {
     private var patrolLegIdx: Int = 0
     private var patrolLegDistM: Double = 0.0
     private var patrolTurning: Bool = false
-    private let patrolSpeedMS: Double = 0.75
+    private var patrolSpeedMS: Double { min(0.75, maxSpeedMS) }
 
     private var verifyElapsedSec: Double = 0.0
     private var verifyHistory: [Bool] = []
@@ -50,12 +54,12 @@ public final class DroneStateMachine: ObservableObject {
 
     public init(
         patrolSideMeters: Double = 5.0,
-        targetPersonHeightRatio: Double = 0.18,
+        targetPersonHeightRatio: Double = 0.58,
         safetyWatchdog: SafetyWatchdog = SafetyWatchdog()
     ) {
         self.patrolSideMeters = patrolSideMeters
         self.controller = DroneFlightController(targetPersonHeightRatio: targetPersonHeightRatio)
-        self.personTracker = TargetPersonTracker(maxCoastSeconds: 1.4)
+        self.personTracker = TargetPersonTracker(maxCoastSeconds: 4.0)
         self.safetyWatchdog = safetyWatchdog
         self.virtualStickManager = VirtualStickManager(safetyWatchdog: safetyWatchdog)
 
@@ -89,6 +93,47 @@ public final class DroneStateMachine: ObservableObject {
     public func adjustFollowDistance(makeFarther: Bool) -> Double {
         let newDist = controller.adjustFollowDistance(makeFarther: makeFarther)
         return newDist
+    }
+
+    public func cycleSpeedProfile() {
+        switch speedProfile {
+        case .cine:   setSpeedProfile(.normal)
+        case .normal: setSpeedProfile(.sport)
+        case .sport:  setSpeedProfile(.cine)
+        }
+    }
+
+    public func setSpeedProfile(_ profile: FlightSpeedProfile) {
+        speedProfile = profile
+        maxSpeedMS = profile.defaultSpeedMS
+        controller.maxSpeedLimitMS = maxSpeedMS
+        controller.maxYawLimitDegS = profile.maxYawRateDegS
+    }
+
+    public func adjustSpeedLimit(makeFaster: Bool) {
+        let step = makeFaster ? 0.10 : -0.10
+        maxSpeedMS = ((max(0.20, min(0.85, maxSpeedMS + step))) * 100).rounded() / 100
+        controller.maxSpeedLimitMS = maxSpeedMS
+        if maxSpeedMS <= 0.35 {
+            speedProfile = .cine
+            controller.maxYawLimitDegS = 22.0
+        } else if maxSpeedMS <= 0.65 {
+            speedProfile = .normal
+            controller.maxYawLimitDegS = 34.0
+        } else {
+            speedProfile = .sport
+            controller.maxYawLimitDegS = 45.0
+        }
+    }
+
+    public func toggleInvertPitch() {
+        invertPitchAxis.toggle()
+        controller.invertPitchAxis = invertPitchAxis
+    }
+
+    public func toggleInvertYawRoll() {
+        invertYawRollAxis.toggle()
+        controller.invertYawRollAxis = invertYawRollAxis
     }
 
     public func setMode(_ newMode: FlightMode, currentHeadingDeg: Double = 0.0) {
@@ -171,16 +216,15 @@ public final class DroneStateMachine: ObservableObject {
     ) -> StateMachineSnapshot {
         let safeDt = max(1e-3, min(0.25, dt))
 
-        // 1. Si el piloto mueve los joysticks Modo 2 (tactiles o fisicos), toma control manual fluido!
+        // 1. En modo SIGUEME, NO desactivar el seguimiento aunque se toquen los sticks
+        //    (solo Hover, Panico o cambiar de modo lo desactiva, como pidio el piloto).
         if let sticks = manualSticks, sticks.maxDeflection >= Self.rcOverrideStickThreshold {
-            if mode != .manualIdle && mode != .emergencyStop {
-                setMode(.manualIdle, currentHeadingDeg: telemetry.headingDeg)
-            } else if mode == .emergencyStop {
+            if mode == .emergencyStop {
                 safetyWatchdog.clearEmergencyLatch()
                 mode = .manualIdle
+            } else if mode != .manualIdle && mode != .followMe {
+                setMode(.manualIdle, currentHeadingDeg: telemetry.headingDeg)
             }
-        } else if telemetry.rcPhysicalStickDeflection >= Self.rcOverrideStickThreshold && manualSticks == nil {
-            triggerEmergencyStop(reason: "Override Manual: Palanca fisica RC detectada!")
         }
 
         if mode == .emergencyStop {
@@ -234,10 +278,12 @@ public final class DroneStateMachine: ObservableObject {
         switch mode {
         case .manualIdle:
             if let sticks = manualSticks, sticks.maxDeflection > 0.01 {
-                let yawRate = sticks.yaw * MavicMiniConstants.maxSafeYawRateDegS
+                let pitchSign = invertPitchAxis ? -1.0 : 1.0
+                let yawRollSign = invertYawRollAxis ? -1.0 : 1.0
+                let yawRate = sticks.yaw * controller.maxYawLimitDegS * yawRollSign
                 cmd = VirtualStickCommand(
-                    pitch: (sticks.pitch * MavicMiniConstants.maxSafeAutonomousSpeedMS * 1000).rounded() / 1000,
-                    roll: (sticks.roll * MavicMiniConstants.maxSafeAutonomousSpeedMS * 1000).rounded() / 1000,
+                    pitch: (sticks.pitch * maxSpeedMS * pitchSign * 1000).rounded() / 1000,
+                    roll: (sticks.roll * maxSpeedMS * yawRollSign * 1000).rounded() / 1000,
                     yaw: (yawRate * 100).rounded() / 100,
                     throttle: (sticks.throttle * MavicMiniConstants.maxSafeVerticalSpeedMS * 1000).rounded() / 1000,
                     yawIsAngleMode: false,
@@ -245,11 +291,14 @@ public final class DroneStateMachine: ObservableObject {
                     gimbalPitchDeg: controller.currentGimbalPitchDeg
                 )
                 banner = String(
-                    format: "PILOTO MANUAL -> Pitch %+.2fm/s | Roll %+.2fm/s | Yaw %+.1fd/s",
-                    cmd.pitch, cmd.roll, cmd.yaw
+                    format: "MANUAL [%@ %.2fm/s] -> Pitch %+.2f | Roll %+.2f | Yaw %+.1f",
+                    speedProfile.rawValue, maxSpeedMS, cmd.pitch, cmd.roll, cmd.yaw
                 )
             } else {
-                banner = "HOVER ESTABLE - Usa los Joysticks Modo 2 o activa un modo de IA"
+                banner = String(
+                    format: "HOVER ESTABLE | Modo: %@ (VelMax %.2fm/s)",
+                    speedProfile.rawValue, maxSpeedMS
+                )
             }
 
         case .scanSmoke:
@@ -292,21 +341,62 @@ public final class DroneStateMachine: ObservableObject {
         case .followMe:
             trackedPerson = personTracker.update(personDetections: personBoxes, dt: safeDt)
             let targetM = controller.targetDistanceMetersApprox
-            if let tp = trackedPerson {
+            if let sticks = manualSticks, sticks.maxDeflection > 0.08 {
+                // Permitir correccion manual temporal con joystick sin salirse del modo Sigueme!
+                let pitchSign = invertPitchAxis ? -1.0 : 1.0
+                let yawRollSign = invertYawRollAxis ? -1.0 : 1.0
+                cmd = VirtualStickCommand(
+                    pitch: sticks.pitch * maxSpeedMS * pitchSign,
+                    roll: sticks.roll * maxSpeedMS * yawRollSign,
+                    yaw: sticks.yaw * controller.maxYawLimitDegS * yawRollSign,
+                    throttle: sticks.throttle * MavicMiniConstants.maxSafeVerticalSpeedMS,
+                    yawIsAngleMode: false,
+                    yawVisualRateNorm: sticks.yaw,
+                    gimbalPitchDeg: controller.currentGimbalPitchDeg
+                )
+                banner = "SIGUEME ACTIVO (Ajuste manual temporal - Suelta el stick para continuar)"
+            } else if let tp = trackedPerson {
                 let distM = FlightMath.estimatePersonDistanceMeters(bboxHeightRatio: tp.h)
                 estPersonDistM = distM
-                cmd = controller.computeFollowPerson(cx: tp.cx, cy: tp.cy, bboxH: tp.h, dt: safeDt)
+                cmd = controller.computeFollowPerson(
+                    cx: tp.cx,
+                    cy: tp.cy,
+                    bboxH: tp.h,
+                    vx: tp.vx,
+                    vy: tp.vy,
+                    dt: safeDt
+                )
                 if tp.isCoasting {
-                    cmd.pitch = min(0.0, cmd.pitch)
-                    banner = String(format: "SIGUEME [ID #%d] (~%.1fm) - Oclusion breve...", tp.targetID, distM)
+                    cmd.pitch = 0.0
+                    banner = String(format: "SIGUEME PERSISTENTE [ID #%d] (~%.1fm) - Manteniendo rastreo...", tp.targetID, distM)
+                } else if cmd.pitch == 0.0 && abs(cmd.yaw) < 0.5 {
+                    banner = String(
+                        format: "SIGUEME ENCLAVADO A ~%.1fm (Meta %.1fm) - Quieto hasta que te muevas",
+                        distM, targetM
+                    )
                 } else {
                     banner = String(
-                        format: "SIGUEME [ID #%d] Dist: ~%.1fm (Meta: ~%.1fm) | Pitch %+.2fm/s",
-                        tp.targetID, distM, targetM, cmd.pitch
+                        format: "SIGUEME [ID #%d] Dist: ~%.1fm (Meta: %.1fm) | Vel %+.2fm/s (Tope %.2fm/s)",
+                        tp.targetID, distM, targetM, cmd.pitch, maxSpeedMS
                     )
                 }
             } else {
-                banner = String(format: "SIGUEME (Meta ~%.1fm) - Buscando persona a larga distancia...", targetM)
+                // Busqueda activa persistente: gira suave hacia el ultimo lado donde te vio sin apagar Sigueme!
+                let dirSign = invertYawRollAxis ? -1.0 : 1.0
+                let searchYaw = personTracker.lastExitDirectionX * 14.0 * dirSign
+                cmd = VirtualStickCommand(
+                    pitch: 0.0,
+                    roll: 0.0,
+                    yaw: searchYaw,
+                    throttle: 0.0,
+                    yawIsAngleMode: false,
+                    yawVisualRateNorm: searchYaw / MavicMiniConstants.maxSafeYawRateDegS,
+                    gimbalPitchDeg: controller.currentGimbalPitchDeg
+                )
+                banner = String(
+                    format: "SIGUEME PERSISTENTE (Meta %.1fm) - Buscandote para re-enganchar...",
+                    targetM
+                )
             }
 
         case .emergencyStop:
@@ -502,8 +592,10 @@ public final class DroneStateMachine: ObservableObject {
 
 extension DroneStateMachine: SafetyWatchdogDelegate {
     public func safetyWatchdogDidDetectPhysicalStickInput(_ sticks: ManualStickInput, maxDeflection: Double) {
-        // Con Virtual Stick activo el firmware IGNORA las palancas fisicas, asi que para devolver el
-        // mando hay que APAGAR Virtual Stick de inmediato (en el hilo del callback, sin esperar a main).
+        // En modo Sigueme NO apagar la funcion a menos que el piloto empuje la palanca fisica a fondo (>65%)
+        if mode == .followMe && maxDeflection < 0.65 {
+            return
+        }
         if virtualStickManager.isVirtualStickActive {
             virtualStickManager.stopVirtualStickLoop()
         }

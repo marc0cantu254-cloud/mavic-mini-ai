@@ -22,8 +22,10 @@ public final class TargetPersonTracker {
     private var vx: Double = 0.0
     private var vy: Double = 0.0
     private var lostTime: Double = 0.0
+    /// Guarda hacia que lado salio la persona (-1 izq, +1 der) para girar a buscarla sin soltar el modo Sigueme
+    public private(set) var lastExitDirectionX: Double = 0.0
 
-    public init(maxCoastSeconds: Double = 1.4) {
+    public init(maxCoastSeconds: Double = 4.0) {
         self.maxCoastSeconds = maxCoastSeconds
     }
 
@@ -32,6 +34,7 @@ public final class TargetPersonTracker {
         vx = 0.0
         vy = 0.0
         lostTime = 0.0
+        lastExitDirectionX = 0.0
     }
 
     public static func computeIoU(
@@ -143,6 +146,9 @@ public final class TargetPersonTracker {
             currentW = 0.72 * currentW + 0.28 * match.w
             currentH = 0.72 * currentH + 0.28 * match.h
             lostTime = 0.0
+            if abs(currentCX - 0.5) > 0.08 {
+                lastExitDirectionX = currentCX > 0.5 ? 1.0 : -1.0
+            }
 
             return TrackedTarget(
                 targetID: targetID,
@@ -157,11 +163,11 @@ public final class TargetPersonTracker {
             )
         }
 
-        // Caso 3: Coasting ante oclusion breve (arbol / poste)
+        // Caso 3: Coasting prolongado (hasta 4.0s) para que NO te deje de seguir si te mueves rapido o sales un momento
         lostTime += safeDt
         if lostTime <= maxCoastSeconds {
-            vx *= 0.85
-            vy *= 0.85
+            vx *= 0.90
+            vy *= 0.90
             currentCX = predCX
             currentCY = predCY
             return TrackedTarget(
@@ -177,7 +183,10 @@ public final class TargetPersonTracker {
             )
         }
 
-        reset()
+        // Mantener lastExitDirectionX para que el dron pueda girar suave buscandote y re-enganchar en cuanto entres
+        isLocked = false
+        vx = 0.0
+        vy = 0.0
         return nil
     }
 }
