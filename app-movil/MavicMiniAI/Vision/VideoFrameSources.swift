@@ -134,7 +134,7 @@ public final class DJIVideoFrameSource: NSObject, VideoFrameSource, DJIVideoFeed
         guard let frame = frame else { return }
 
         if let fast = frame.pointee.cv_pixelbuffer_fastupload {
-            let pb = Unmanaged<CVPixelBuffer>.fromOpaque(fast).takeUnretainedValue()
+            let pb = unsafeBitCast(fast, to: CVPixelBuffer.self)
             onFrame?(pb)
             return
         }

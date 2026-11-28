@@ -28,12 +28,23 @@ jobs:
         run: |
           mkdir -p "app-movil/MavicMiniAI/Models"
           python -m pip install --upgrade pip -q
-          python -m pip install "ultralytics>=8.3.0" "coremltools>=8.0" "torch" "torchvision" -q
+          python -m pip install "numpy<2.0" "torch==2.4.0" "torchvision==0.19.0" "coremltools>=8.0" "ultralytics>=8.3.0" -q
 
           python - << 'EOF'
           import os, shutil
           from pathlib import Path
+          import numpy as np
+          import coremltools.converters.mil.frontend.torch.ops as ct_ops
           from ultralytics import YOLO
+
+          # Parche de compatibilidad para tensores 1D de 1 elemento en coremltools _cast
+          _orig_cast = ct_ops._cast
+          def _safe_cast(context, node, dtype, dtype_name):
+              x = context[node.inputs[0]]
+              if x.val is not None and hasattr(x.val, "ndim") and x.val.ndim > 0 and x.val.size == 1:
+                  x._val = np.asarray(x.val).reshape(())
+              return _orig_cast(context, node, dtype, dtype_name)
+          ct_ops._cast = _safe_cast
 
           models_dir = Path("app-movil/MavicMiniAI/Models")
           models_dir.mkdir(parents=True, exist_ok=True)
