@@ -1,0 +1,4 @@
+# Dependencias Fase 1 - Simulador Tactico y Pipeline IA para DJI Mavic Mini 1
+numpy>=1.26.0
+opencv-python>=4.9.0
+ultralytics>=8.3.0

@@ -1,0 +1,124 @@
+name: Build iOS App (.ipa para Sideloadly)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      include_dji_sdk:
+        description: 'Incluir DJI-SDK-iOS y DJIWidget con CocoaPods (true/false)'
+        required: false
+        default: 'true'
+
+jobs:
+  build-ipa:
+    name: Compilar MavicMiniAI (.ipa) en macOS
+    runs-on: macos-14
+
+    steps:
+      - name: 1. Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: 2. Exportar modelos YOLO11n entrenados a Core ML (.mlpackage)
+        run: |
+          mkdir -p "app-movil/MavicMiniAI/Models"
+          python3 -m pip install --upgrade pip -q
+          python3 -m pip install "ultralytics>=8.3.0" "coremltools>=8.0" "torch" "torchvision" -q
+
+          python3 - << 'EOF'
+          import os, shutil
+          from pathlib import Path
+          from ultralytics import YOLO
+
+          models_dir = Path("app-movil/MavicMiniAI/Models")
+          models_dir.mkdir(parents=True, exist_ok=True)
+
+          # 1. Modelo de Personas (HD 544x960 para Largo Alcance)
+          person_dst = models_dir / "YOLO11n_Person.mlpackage"
+          if not person_dst.exists():
+              p_src = "ia-modelos/yolo11n.pt" if os.path.exists("ia-modelos/yolo11n.pt") else "yolo11n.pt"
+              print(f"Exportando {p_src} -> YOLO11n_Person.mlpackage...")
+              m_p = YOLO(p_src)
+              exp_p = m_p.export(format="coreml", imgsz=(544, 960), half=True, nms=True)
+              shutil.move(exp_p, str(person_dst))
+
+          # 2. Modelo Entrenado de Humo y Fuego (ia-modelos/yolo11n_fire_smoke.pt)
+          fire_dst = models_dir / "YOLO11n_FireSmoke.mlpackage"
+          if not fire_dst.exists() and os.path.exists("ia-modelos/yolo11n_fire_smoke.pt"):
+              print("Exportando ia-modelos/yolo11n_fire_smoke.pt -> YOLO11n_FireSmoke.mlpackage...")
+              m_f = YOLO("ia-modelos/yolo11n_fire_smoke.pt")
+              exp_f = m_f.export(format="coreml", imgsz=(544, 960), half=True, nms=True)
+              shutil.move(exp_f, str(fire_dst))
+          EOF
+
+      - name: 3. Inyectar DJI_SDK_APP_KEY en Info.plist (si existe en GitHub Secrets)
+        env:
+          DJI_KEY: ${{ secrets.DJI_SDK_APP_KEY }}
+        run: |
+          if [ -n "$DJI_KEY" ]; then
+            /usr/libexec/PlistBuddy -c "Set :DJISDKAppKey $DJI_KEY" "app-movil/MavicMiniAI/Info.plist"
+            echo "DJISDKAppKey inyectada desde GitHub Secrets."
+          else
+            echo "Aviso: Secret DJI_SDK_APP_KEY no configurado aun. La app compilara en modo Dry-Run/Camara o pega tu llave en Info.plist."
+          fi
+
+      - name: 4. Generar Proyecto Xcode con XcodeGen e instalar DJI SDK (CocoaPods)
+        working-directory: app-movil
+        run: |
+          if ! command -v xcodegen &> /dev/null; then
+            brew install xcodegen
+          fi
+          xcodegen generate
+
+          if [ "${{ github.event.inputs.include_dji_sdk }}" != "false" ]; then
+            pod install --repo-update
+          fi
+
+      - name: 5. Compilar App iOS (Release arm64 sin firma para Sideloadly)
+        working-directory: app-movil
+        run: |
+          if [ -d "MavicMiniAI.xcworkspace" ]; then
+            xcodebuild -workspace MavicMiniAI.xcworkspace \
+              -scheme MavicMiniAI \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath build \
+              ARCHS="arm64" \
+              ONLY_ACTIVE_ARCH=NO \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              ENABLE_BITCODE=NO \
+              ENABLE_USER_SCRIPT_SANDBOXING=NO \
+              clean build
+          else
+            xcodebuild -project MavicMiniAI.xcodeproj \
+              -scheme MavicMiniAI \
+              -configuration Release \
+              -sdk iphoneos \
+              -derivedDataPath build \
+              ARCHS="arm64" \
+              ONLY_ACTIVE_ARCH=NO \
+              CODE_SIGN_IDENTITY="" \
+              CODE_SIGNING_REQUIRED=NO \
+              CODE_SIGNING_ALLOWED=NO \
+              ENABLE_BITCODE=NO \
+              ENABLE_USER_SCRIPT_SANDBOXING=NO \
+              clean build
+          fi
+
+      - name: 6. Empaquetar archivo MavicMiniAI-unsigned.ipa
+        working-directory: app-movil
+        run: |
+          mkdir -p Payload
+          APP_PATH=$(find build/Build/Products/Release-iphoneos -name "MavicMiniAI.app" -type d | head -n 1)
+          echo "Empaquetando $APP_PATH..."
+          cp -R "$APP_PATH" Payload/
+          zip -r -q MavicMiniAI-unsigned.ipa Payload
+
+      - name: 7. Subir instalador .ipa listo para descargar en Windows
+        uses: actions/upload-artifact@v4
+        with:
+          name: MavicMiniAI-iPhone-IPA
+          path: app-movil/MavicMiniAI-unsigned.ipa
+          retention-days: 30

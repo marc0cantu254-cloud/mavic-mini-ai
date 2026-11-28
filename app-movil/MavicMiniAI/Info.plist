@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>es</string>
+    <key>CFBundleDisplayName</key>
+    <string>MavicMini AI</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+
+    <!-- App Key de DJI Mobile SDK v4 (Inyectada por GitHub Actions o pegada aqui) -->
+    <key>DJISDKAppKey</key>
+    <string>PEGA_AQUI_TU_DJI_APP_KEY</string>
+
+    <!-- Protocolos USB MFi OBLIGATORIOS para que el iPhone reconozca el control remoto del Mavic Mini 1 -->
+    <key>UISupportedExternalAccessoryProtocols</key>
+    <array>
+        <string>com.dji.video</string>
+        <string>com.dji.protocol</string>
+        <string>com.dji.common</string>
+    </array>
+
+    <!-- Permisos de Hardware y Privacidad de iOS -->
+    <key>NSCameraUsageDescription</key>
+    <string>Se utiliza la camara para pruebas de vision artificial en modo simulacion sin dron.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Se utiliza el microfono para recibir comandos de voz manos libres (sigueme, patrulla, busca humo, detente).</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Se utiliza reconocimiento de voz en espanol para cambiar de modo de vuelo autonomo sin soltar el control remoto.</string>
+    <key>NSLocationWhenInUseUsageDescription</key>
+    <string>Se utiliza la ubicacion para geolocalizar focos de incendio y apoyar la telemetria del dron.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Requerido por DJI Mobile SDK v4 para comunicacion con accesorios y diagnostico del enlace.</string>
+    <key>NSBluetoothPeripheralUsageDescription</key>
+    <string>Requerido por DJI Mobile SDK v4 para comunicacion con el control remoto.</string>
+
+    <!-- Orientacion Horizontal fija (Cabina Tactica) -->
+    <key>UISupportedInterfaceOrientations</key>
+    <array>
+        <string>UIInterfaceOrientationLandscapeRight</string>
+        <string>UIInterfaceOrientationLandscapeLeft</string>
+    </array>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>UIRequiresFullScreen</key>
+    <true/>
+
+    <!-- Requerido por DJI SDK v4 para la activacion inicial del App Key -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+    </dict>
+</dict>
+</plist>

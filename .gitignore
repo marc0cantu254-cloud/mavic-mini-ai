@@ -1,0 +1,16 @@
+# Ignorar entornos virtuales pesados y datasets crudos al subir a GitHub
+ia-modelos/.venv/
+ia-modelos/__pycache__/
+ia-modelos/datasets/
+ia-modelos/runs/
+!ia-modelos/yolo11n_fire_smoke.pt
+!ia-modelos/yolo11n.pt
+
+# Archivos temporales de Xcode / CocoaPods
+app-movil/Pods/
+app-movil/build/
+app-movil/Payload/
+app-movil/*.ipa
+app-movil/*.xcworkspace
+app-movil/*.xcodeproj
+.DS_Store
