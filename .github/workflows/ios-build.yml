@@ -38,10 +38,17 @@ jobs:
           from ultralytics import YOLO
 
           # Parche de compatibilidad para tensores 1D de 1 elemento en coremltools _cast
-          _orig_cast = ct_ops._cast
           def _safe_cast(context, node, dtype, dtype_name):
-              safe_dtype = lambda v: dtype(v.item() if hasattr(v, "item") and getattr(v, "size", 0) == 1 else v)
-              return _orig_cast(context, node, safe_dtype, dtype_name)
+              x = ct_ops._get_inputs(context, node, expected=1)[0]
+              if x.can_be_folded_to_const():
+                  v = x.val.item() if hasattr(x.val, "item") and getattr(x.val, "size", 0) == 1 else x.val
+                  res = ct_ops.mb.const(val=dtype(v), name=node.name)
+              elif len(x.shape) > 0:
+                  x = ct_ops.mb.squeeze(x=x)
+                  res = ct_ops.mb.cast(x=x, dtype=dtype_name, name=node.name)
+              else:
+                  res = ct_ops.mb.cast(x=x, dtype=dtype_name, name=node.name)
+              context.add(res, node.name)
           ct_ops._cast = _safe_cast
 
           models_dir = Path("app-movil/MavicMiniAI/Models")
