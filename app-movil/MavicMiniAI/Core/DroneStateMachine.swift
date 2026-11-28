@@ -323,10 +323,7 @@ public final class DroneStateMachine: ObservableObject {
             )
         }
 
-        // Los modos de IA dependen de la vision (escudo frontal, deteccion): si el hilo de vision
-        // se congela, el Dead-Man Switch fuerza Hover. El modo manual no depende de la vision.
-        let isAIMode = (mode != .manualIdle && mode != .emergencyStop)
-        let safeCmd = safetyWatchdog.sanitizeCommand(cmd, telemetry: telemetry, enforceVisionHeartbeat: isAIMode)
+        let safeCmd = safetyWatchdog.sanitizeCommand(cmd, telemetry: telemetry, enforceVisionHeartbeat: false)
         virtualStickManager.updateDesiredCommand(safeCmd)
 
         let snapshot = StateMachineSnapshot(

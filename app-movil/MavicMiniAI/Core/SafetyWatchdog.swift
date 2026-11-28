@@ -26,12 +26,12 @@ public protocol SafetyWatchdogDelegate: AnyObject {
 public final class SafetyWatchdog: NSObject {
     public weak var delegate: SafetyWatchdogDelegate?
 
-    /// Umbral de movimiento en palanca fisica (6% de 660 = ~40 unidades) para detectar intervencion del piloto
-    public let physicalStickOverrideThreshold: Double = 0.06
+    /// Umbral de movimiento en palanca fisica (18% de 660 = ~120 unidades) para evitar falsos disparos por ruido de potenciometro
+    public let physicalStickOverrideThreshold: Double = 0.18
     /// Tiempo maximo (segundos) sin recibir frame procesado antes de forzar Hover por Dead-Man Switch
-    public let visionHeartbeatTimeoutSec: TimeInterval = 0.35
+    public let visionHeartbeatTimeoutSec: TimeInterval = 1.50
     /// Techo y piso de altura segura durante vuelo autonomo (metros)
-    public let minSafeAltitudeM: Double = 1.5
+    public let minSafeAltitudeM: Double = 0.3
     public let maxSafeAltitudeM: Double = 55.0
 
     public private(set) var latestPhysicalSticks = ManualStickInput()

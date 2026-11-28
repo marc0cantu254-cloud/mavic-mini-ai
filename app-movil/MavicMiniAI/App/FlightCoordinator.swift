@@ -30,6 +30,7 @@ public final class FlightCoordinator: ObservableObject {
     @Published public private(set) var telemetry = DroneTelemetry()
     @Published public private(set) var isDroneConnected = false
     @Published public private(set) var isArmed = false
+    @Published public private(set) var usingPhoneCamera = true
     @Published public private(set) var connectionStatus = "Modo simulacion: camara del iPhone"
     @Published public private(set) var actionMessage = ""
     @Published public private(set) var modelsStatus = ""
@@ -106,8 +107,31 @@ public final class FlightCoordinator: ObservableObject {
 
     private func handleDroneConnected() {
         isDroneConnected = true
+        stateMachine.virtualStickManager.attachToConnectedAircraft()
         #if canImport(DJISDK) && canImport(DJIWidget)
+        usingPhoneCamera = false
         useSource(djiVideo)
+        #endif
+        // Auto-armar Virtual Stick al conectar para que los joysticks virtuales y Sigueme muevan el dron
+        stateMachine.virtualStickManager.startVirtualStickLoop { [weak self] _, msg in
+            DispatchQueue.main.async { self?.actionMessage = msg }
+        }
+    }
+
+    public func toggleCameraSource() {
+        #if canImport(DJISDK) && canImport(DJIWidget)
+        if usingPhoneCamera && isDroneConnected {
+            usingPhoneCamera = false
+            useSource(djiVideo)
+            actionMessage = "Usando camara del Mavic Mini 1"
+        } else {
+            usingPhoneCamera = true
+            useSource(phoneCamera)
+            actionMessage = "Usando camara del iPhone (ideal para probar Sigueme en mesa)"
+        }
+        #else
+        usingPhoneCamera = true
+        useSource(phoneCamera)
         #endif
     }
 
@@ -140,14 +164,27 @@ public final class FlightCoordinator: ObservableObject {
         let dt = max(1e-3, min(0.25, now - lastTickTime))
         lastTickTime = now
 
+        // Auto-enlazar con el controlador de vuelo apenas el Mavic Mini 1 termine de vincular con el mando
+        if stateMachine.virtualStickManager.attachToConnectedAircraft() {
+            if !isDroneConnected {
+                handleDroneConnected()
+            }
+        }
+
         let tel = isDroneConnected ? stateMachine.virtualStickManager.latestTelemetry : simulatedTelemetry
+
+        let manual = currentManualSticks()
+        // Si el usuario mueve un joystick virtual en pantalla y el dron esta conectado pero desarmado, auto-armar!
+        if isDroneConnected && !isArmed && manual.maxDeflection > 0.08 {
+            stateMachine.virtualStickManager.startVirtualStickLoop(completion: nil)
+        }
 
         let snap = stateMachine.step(
             dt: dt,
             telemetry: tel,
             detections: detections,
             frontalHazardScore: frontalHazard,
-            manualSticks: currentManualSticks()
+            manualSticks: manual
         )
 
         if !isDroneConnected {
@@ -190,6 +227,11 @@ public final class FlightCoordinator: ObservableObject {
     // MARK: - Acciones desde la UI
 
     public func setMode(_ mode: FlightMode) {
+        if isDroneConnected && !isArmed && mode != .emergencyStop {
+            stateMachine.virtualStickManager.startVirtualStickLoop { [weak self] _, msg in
+                DispatchQueue.main.async { self?.actionMessage = msg }
+            }
+        }
         stateMachine.setMode(mode, currentHeadingDeg: telemetry.headingDeg)
     }
 

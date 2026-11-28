@@ -87,35 +87,53 @@ public final class PhoneCameraFrameSource: NSObject, VideoFrameSource, AVCapture
 // MARK: - Video del Mavic Mini 1 (DJI MSDK v4 + DJIWidget)
 
 #if canImport(DJISDK) && canImport(DJIWidget)
+import UIKit
 import DJISDK
 import DJIWidget
 
-/// NOTA: valida estas llamadas contra los headers de tu version exacta de DJIWidget en Xcode.
-/// Con hardware decode + fast upload, el frame llega como CVPixelBuffer (`cv_pixelbuffer_fastupload`).
-/// Si no, se cae al camino YUV planar (I420) que se convierte a NV12.
+/// Fuente de video de la camara del Mavic Mini 1.
+/// Crea un UIView contenedor real para que DJIVideoPreviewer inicialice su contexto OpenGL/Metal
+/// y entregue frames decodificados por hardware a videoProcessFrame.
 public final class DJIVideoFrameSource: NSObject, VideoFrameSource, DJIVideoFeedListener, VideoFrameProcessor {
     public var onFrame: ((CVPixelBuffer) -> Void)?
     private var running = false
+    private var hiddenPreviewView: UIView?
 
     public func start() {
         guard !running else { return }
         running = true
-        let previewer = DJIVideoPreviewer.instance()
-        previewer?.setView(nil)
-        previewer?.type = .autoAdapt
-        previewer?.enableHardwareDecode = true
-        previewer?.enableFastUpload = true
-        previewer?.registFrameProcessor(self)
-        previewer?.start()
-        DJISDKManager.videoFeeder()?.primaryVideoFeed.add(self, with: nil)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let hostView = UIView(frame: CGRect(x: 0, y: 0, width: 1280, height: 720))
+            hostView.isHidden = true
+            if let window = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .first?.windows.first {
+                window.insertSubview(hostView, at: 0)
+            }
+            self.hiddenPreviewView = hostView
+
+            let previewer = DJIVideoPreviewer.instance()
+            previewer?.setView(hostView)
+            previewer?.type = .autoAdapt
+            previewer?.enableHardwareDecode = true
+            previewer?.enableFastUpload = true
+            previewer?.registFrameProcessor(self)
+            previewer?.start()
+            DJISDKManager.videoFeeder()?.primaryVideoFeed.add(self, with: nil)
+        }
     }
 
     public func stop() {
         guard running else { return }
         running = false
         DJISDKManager.videoFeeder()?.primaryVideoFeed.remove(self)
-        DJIVideoPreviewer.instance()?.unSetView()
-        DJIVideoPreviewer.instance()?.close()
+        DispatchQueue.main.async { [weak self] in
+            DJIVideoPreviewer.instance()?.unSetView()
+            DJIVideoPreviewer.instance()?.close()
+            self?.hiddenPreviewView?.removeFromSuperview()
+            self?.hiddenPreviewView = nil
+        }
     }
 
     // DJIVideoFeedListener: H.264 crudo -> decodificador

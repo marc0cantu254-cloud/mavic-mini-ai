@@ -315,15 +315,21 @@ struct TacticalHUDView: View {
     }
 
     private var utilityRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
+            utilityButton("Despegar", color: .green) { coordinator.takeoff() }
+            utilityButton("Aterrizar", color: .orange) { coordinator.land() }
             utilityButton("Dist -", color: .blue) { coordinator.adjustFollowDistance(makeFarther: true) }
             utilityButton("Dist +", color: .blue) { coordinator.adjustFollowDistance(makeFarther: false) }
+            utilityButton(
+                coordinator.usingPhoneCamera ? "Cam:iPhone" : "Cam:Dron",
+                color: .teal
+            ) { coordinator.toggleCameraSource() }
             utilityButton(
                 coordinator.voice.isListening ? "Voz ON" : "Voz",
                 color: coordinator.voice.isListening ? .green : .gray
             ) { coordinator.toggleVoice() }
-            utilityButton(coordinator.isArmed ? "Soltar" : "Armar IA", color: coordinator.isArmed ? .orange : .red) {
-                if coordinator.isArmed { coordinator.toggleArm() } else { showArmConfirm = true }
+            utilityButton(coordinator.isArmed ? "ARMADO" : "Armar", color: coordinator.isArmed ? .green : .red) {
+                coordinator.toggleArm()
             }
             utilityButton("RTH", color: .purple) { coordinator.returnHome() }
         }

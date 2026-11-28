@@ -115,7 +115,24 @@ public final class VirtualStickManager: NSObject {
         }
     }
 
-    // MARK: - Inicio / Parada del Bucle de 20 Hz
+    // MARK: - Conexion inicial de delegados de telemetria y Inicio / Parada del Bucle de 20 Hz
+
+    @discardableResult
+    public func attachToConnectedAircraft() -> Bool {
+        #if canImport(DJISDK)
+        guard let aircraft = DJISDKManager.product() as? DJIAircraft,
+              let fc = aircraft.flightController else { return false }
+        if aircraft.remoteController?.delegate == nil {
+            aircraft.remoteController?.delegate = safetyWatchdog
+        }
+        if fc.delegate == nil {
+            fc.delegate = self
+        }
+        return true
+        #else
+        return false
+        #endif
+    }
 
     public func startVirtualStickLoop(completion: ((Bool, String) -> Void)? = nil) {
         #if canImport(DJISDK)
@@ -129,6 +146,7 @@ public final class VirtualStickManager: NSObject {
         fc.delegate = self
 
         // Configuracion oficial de ejes para navegacion por vision en Mavic Mini 1
+        fc.isVirtualStickAdvancedModeEnabled = true
         fc.rollPitchCoordinateSystem = .body
         fc.rollPitchControlMode = .velocity
         fc.verticalControlMode = .velocity
@@ -222,7 +240,12 @@ public final class VirtualStickManager: NSObject {
         ctrlData.yaw = Float(safeCmd.yaw)
         ctrlData.verticalThrottle = Float(safeCmd.throttle)
 
-        fc.send(ctrlData, withCompletion: nil)
+        fc.send(ctrlData) { error in
+            if error != nil {
+                // Si el firmware desactivo VirtualStick momentaneamente, re-habilitarlo
+                fc.setVirtualStickModeEnabled(true, withCompletion: nil)
+            }
+        }
 
         // Actualizar Gimbal a 10 Hz (1 de cada 2 ciclos) si el angulo cambio > 0.4 deg
         gimbalTickCounter += 1
