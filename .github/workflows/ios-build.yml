@@ -19,13 +19,18 @@ jobs:
       - name: 1. Descargar repositorio
         uses: actions/checkout@v4
 
+      - name: 1b. Configurar Python 3.11 para Core ML (coremltools)
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
       - name: 2. Exportar modelos YOLO11n entrenados a Core ML (.mlpackage)
         run: |
           mkdir -p "app-movil/MavicMiniAI/Models"
-          python3 -m pip install --upgrade pip -q
-          python3 -m pip install "ultralytics>=8.3.0" "coremltools>=8.0" "torch" "torchvision" -q
+          python -m pip install --upgrade pip -q
+          python -m pip install "ultralytics>=8.3.0" "coremltools>=8.0" "torch" "torchvision" -q
 
-          python3 - << 'EOF'
+          python - << 'EOF'
           import os, shutil
           from pathlib import Path
           from ultralytics import YOLO
