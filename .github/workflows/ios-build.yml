@@ -40,10 +40,8 @@ jobs:
           # Parche de compatibilidad para tensores 1D de 1 elemento en coremltools _cast
           _orig_cast = ct_ops._cast
           def _safe_cast(context, node, dtype, dtype_name):
-              x = context[node.inputs[0]]
-              if x.val is not None and hasattr(x.val, "ndim") and x.val.ndim > 0 and x.val.size == 1:
-                  x._val = np.asarray(x.val).reshape(())
-              return _orig_cast(context, node, dtype, dtype_name)
+              safe_dtype = lambda v: dtype(v.item() if hasattr(v, "item") and getattr(v, "size", 0) == 1 else v)
+              return _orig_cast(context, node, safe_dtype, dtype_name)
           ct_ops._cast = _safe_cast
 
           models_dir = Path("app-movil/MavicMiniAI/Models")
