@@ -25,7 +25,7 @@
 
     <!-- App Key de DJI Mobile SDK v4 (Inyectada por GitHub Actions o pegada aqui) -->
     <key>DJISDKAppKey</key>
-    <string>PEGA_AQUI_TU_DJI_APP_KEY</string>
+    <string>b4d7a17c020e9318692d13f7</string>
 
     <!-- Protocolos USB MFi OBLIGATORIOS para que el iPhone reconozca el control remoto del Mavic Mini 1 -->
     <key>UISupportedExternalAccessoryProtocols</key>
