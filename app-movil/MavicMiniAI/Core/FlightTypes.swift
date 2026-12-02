@@ -40,17 +40,17 @@ public enum FlightSpeedProfile: String, CaseIterable, Identifiable {
     /// - SPORT (2.20 m/s): persecucion agil / paso rapido (~8.0 km/h)
     public var defaultSpeedMS: Double {
         switch self {
-        case .cine:   return 0.50
-        case .normal: return 1.30
-        case .sport:  return 2.20
+        case .cine:   return 0.35
+        case .normal: return 0.70
+        case .sport:  return 1.20
         }
     }
 
     public var maxYawRateDegS: Double {
         switch self {
-        case .cine:   return 38.0
-        case .normal: return 58.0
-        case .sport:  return 75.0
+        case .cine:   return 24.0
+        case .normal: return 34.0
+        case .sport:  return 48.0
         }
     }
 }

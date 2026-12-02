@@ -494,9 +494,9 @@ struct TacticalHUDView: View {
             // Fila 3: Acciones fisicas del dron (Fijar Aqui, Despegar, Aterrizar, Armar)
             HStack(spacing: 7) {
                 DetachedMenuChip(
-                    icon: "scope",
-                    label: String(format: "Fijar Aqui (%.2fm)", snap.targetFollowDistM),
-                    isActive: false,
+                    icon: "eye",
+                    label: machine.gazeOnlyFollow ? "Solo Mirada (Fijo)" : "Dist 1.0m Activa",
+                    isActive: machine.gazeOnlyFollow,
                     isExpanded: menuOpen,
                     originDelta: originDelta,
                     index: 7

@@ -50,6 +50,13 @@ public final class VirtualStickManager: NSObject {
     private var gimbalTickCounter: Int = 0
     private var lastAppliedGimbalDeg: Double = -14.0
 
+    // Amortiguador fisico a 20 Hz para impedir movimientos bruscos o tambaleos al cambiar de modo
+    private var dampedPitch: Double = 0.0
+    private var dampedRoll: Double = 0.0
+    private var dampedYawRate: Double = 0.0
+    private var dampedThrottle: Double = 0.0
+    private var yawModeSwitchCooldownTicks: Int = 0
+
     public init(safetyWatchdog: SafetyWatchdog) {
         self.safetyWatchdog = safetyWatchdog
         super.init()
@@ -177,6 +184,10 @@ public final class VirtualStickManager: NSObject {
         timer = nil
         pendingCommand = .zeroHover
         lastSentCommand = .zeroHover
+        dampedPitch = 0.0
+        dampedRoll = 0.0
+        dampedYawRate = 0.0
+        dampedThrottle = 0.0
         isVirtualStickActive = false
 
         #if canImport(DJISDK)
@@ -205,6 +216,12 @@ public final class VirtualStickManager: NSObject {
         newTimer.resume()
     }
 
+    private static func approach(_ current: Double, target: Double, maxDelta: Double) -> Double {
+        let diff = target - current
+        if abs(diff) <= maxDelta { return target }
+        return current + (diff > 0 ? maxDelta : -maxDelta)
+    }
+
     private func tick20Hz() {
         guard isVirtualStickActive else { return }
 
@@ -214,17 +231,60 @@ public final class VirtualStickManager: NSObject {
             source = .zeroHover
             source.gimbalPitchDeg = pendingCommand.gimbalPitchDeg
         }
-        let safeCmd = safetyWatchdog.sanitizeCommand(source, telemetry: latestTelemetry)
+        let targetCmd = safetyWatchdog.sanitizeCommand(source, telemetry: latestTelemetry)
+
+        // Rampa anti-tambaleo a 20 Hz (dt = 0.05s):
+        // Limita aceleracion maxima a 0.70 m/s^2 (0.035 m/s por tick) y giro a 40 deg/s^2 (2.0 deg/s por tick)
+        // para que el Mavic Mini 1 JAMAS cabecee bruscamente al frenar o cambiar de modo!
+        if safetyWatchdog.isEmergencyLatched {
+            dampedPitch = 0.0
+            dampedRoll = 0.0
+            dampedYawRate = 0.0
+            dampedThrottle = 0.0
+        } else {
+            dampedPitch = Self.approach(dampedPitch, target: targetCmd.pitch, maxDelta: 0.035)
+            dampedRoll = Self.approach(dampedRoll, target: targetCmd.roll, maxDelta: 0.035)
+            dampedThrottle = Self.approach(dampedThrottle, target: targetCmd.throttle, maxDelta: 0.030)
+            if !targetCmd.yawIsAngleMode {
+                dampedYawRate = Self.approach(dampedYawRate, target: targetCmd.yaw, maxDelta: 2.2)
+            } else {
+                dampedYawRate = 0.0
+            }
+        }
+
+        var safeCmd = targetCmd
+        safeCmd.pitch = dampedPitch
+        safeCmd.roll = dampedRoll
+        safeCmd.throttle = dampedThrottle
+        if !safeCmd.yawIsAngleMode {
+            safeCmd.yaw = dampedYawRate
+        }
         lastSentCommand = safeCmd
 
         #if canImport(DJISDK)
         guard let aircraft = DJISDKManager.product() as? DJIAircraft,
               let fc = aircraft.flightController else { return }
 
-        // Alternar dinamicamente el modo de Yaw segun el estado (Angle para Patrulla 5x5, Velocity para Sigueme)
+        // Proteccion al cambiar entre Angle Mode (Patrulla) y AngularVelocity (Hover / Sigueme):
+        // envia 2 ciclos neutros (100 ms) para evitar latigazos del controlador interno de DJI!
         let desiredYawMode: DJIVirtualStickYawControlMode = safeCmd.yawIsAngleMode ? .angle : .angularVelocity
         if fc.yawControlMode != desiredYawMode {
             fc.yawControlMode = desiredYawMode
+            yawModeSwitchCooldownTicks = 2
+            dampedPitch = 0.0
+            dampedRoll = 0.0
+            dampedYawRate = 0.0
+        }
+
+        if yawModeSwitchCooldownTicks > 0 {
+            yawModeSwitchCooldownTicks -= 1
+            var neutral = DJIVirtualStickFlightControlData()
+            neutral.pitch = 0
+            neutral.roll = 0
+            neutral.yaw = Float(safeCmd.yawIsAngleMode ? latestTelemetry.headingDeg : 0.0)
+            neutral.verticalThrottle = 0
+            fc.send(neutral, withCompletion: nil)
+            return
         }
 
         var ctrlData = DJIVirtualStickFlightControlData()

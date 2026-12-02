@@ -238,29 +238,29 @@ public final class TargetPersonTracker {
             vy = 0.62 * vy + 0.38 * instVY
 
             let prevDistM = estimatedDistanceM
-            let newScale = 0.45 * currentScale + 0.55 * match.effectiveScale
+            // Suavizado alto para eliminar cualquier temblor en la mirada cuando te quedas parado
+            let newScale = 0.65 * currentScale + 0.35 * match.effectiveScale
             let newDistM = FlightMath.estimatePersonDistanceMeters(bboxHeightRatio: newScale)
 
-            // Velocidad radial en m/s (+ te alejas, - te acercas) filtrada contra ruido
-            let instRadialMS = max(-2.8, min(2.8, (newDistM - prevDistM) / visionDt))
-            radialVelocityMS = 0.60 * radialVelocityMS + 0.40 * instRadialMS
+            let instRadialMS = max(-1.5, min(1.5, (newDistM - prevDistM) / visionDt))
+            radialVelocityMS = 0.75 * radialVelocityMS + 0.25 * instRadialMS
 
-            currentCX = 0.25 * currentCX + 0.75 * match.cx
-            currentCY = 0.30 * currentCY + 0.70 * match.cy
-            currentW = 0.60 * currentW + 0.40 * match.w
-            currentH = 0.60 * currentH + 0.40 * match.h
+            currentCX = 0.55 * currentCX + 0.45 * match.cx
+            currentCY = 0.55 * currentCY + 0.45 * match.cy
+            currentW = 0.70 * currentW + 0.30 * match.w
+            currentH = 0.70 * currentH + 0.30 * match.h
             currentScale = newScale
             estimatedDistanceM = newDistM
             lastConfidence = match.confidence
             lostTime = 0.0
 
-            // Si te acercas a un borde o te mueves con intencion clara, recordar hacia donde giraste
-            if currentCX < 0.42 {
+            // Solo guardar direccion de salida si realmente llegaste muy cerca de la orilla de la pantalla
+            if currentCX < 0.22 {
                 lastExitDirectionX = -1.0
-            } else if currentCX > 0.58 {
+            } else if currentCX > 0.78 {
                 lastExitDirectionX = 1.0
-            } else if abs(vx) > 0.18 {
-                lastExitDirectionX = vx > 0 ? 1.0 : -1.0
+            } else {
+                lastExitDirectionX = 0.0
             }
 
             // Actualizar suavemente la firma de color de tu torso

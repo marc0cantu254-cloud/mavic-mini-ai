@@ -255,11 +255,10 @@ public final class FlightCoordinator: ObservableObject {
     }
 
     public func calibrateCurrentFollowDistance() {
-        if let locked = stateMachine.calibrateFollowDistanceToCurrentPerson() {
-            actionMessage = String(format: "Distancia Sigueme fijada exactamente a %.2f m!", locked)
-        } else {
-            actionMessage = "Ponte frente a la camara en Sigueme primero para fijar tu distancia"
-        }
+        stateMachine.toggleGazeOnlyFollow()
+        actionMessage = stateMachine.gazeOnlyFollow
+            ? "Sigueme: SOLO MIRADA (no cambia de posicion, solo gira la vista)"
+            : "Sigueme: MANTENER 1.00m suave (sin moverse de lado)"
         objectWillChange.send()
     }
 
