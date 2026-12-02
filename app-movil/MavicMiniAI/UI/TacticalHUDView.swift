@@ -207,6 +207,27 @@ struct AssistiveTouchPuckIcon: View {
     }
 }
 
+/// Logo minimalista monocromatico que aparece justo debajo del AssistiveTouch indicando el modo activo
+struct ActiveModeUnderPuckBadge: View {
+    let icon: String
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .fill(Color(white: 0.12).opacity(0.88))
+                .overlay(
+                    Circle().stroke(Color.white.opacity(0.32), lineWidth: 1)
+                )
+                .shadow(color: Color.black.opacity(0.45), radius: 4, x: 0, y: 2)
+
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+        }
+        .frame(width: 30, height: 30)
+    }
+}
+
 /// Capsula individual monocromatica que se "desprende" fisicamente desde el boton AssistiveTouch
 struct DetachedMenuChip: View {
     let icon: String
@@ -332,6 +353,20 @@ struct TacticalHUDView: View {
                                 }
                             }
                     )
+
+                // 5. Logo del modo activo debajo del AssistiveTouch (Sigueme, Patrulla, Busca Humo o Hover)
+                if let modeIcon = activeModeBadgeIcon(for: snap.mode) {
+                    ActiveModeUnderPuckBadge(icon: modeIcon)
+                        .position(
+                            x: puckPos.x + dragTranslation.width,
+                            y: puckPos.y + dragTranslation.height + 44
+                        )
+                        .opacity(menuOpen ? 0.0 : 1.0)
+                        .scaleEffect(menuOpen ? 0.5 : 1.0)
+                        .animation(.spring(response: 0.30, dampingFraction: 0.75), value: snap.mode)
+                        .animation(.spring(response: 0.28, dampingFraction: 0.80), value: menuOpen)
+                        .allowsHitTesting(false)
+                }
             }
         }
     }
@@ -456,51 +491,26 @@ struct TacticalHUDView: View {
                 }
             }
 
-            // Fila 3: Distancia de Sigueme (1.5m por defecto) y Fijar Distancia Actual
+            // Fila 3: Acciones fisicas del dron (Fijar Aqui, Despegar, Aterrizar, Armar)
             HStack(spacing: 7) {
-                DetachedMenuChip(
-                    icon: "arrow.down.right.and.arrow.up.left",
-                    label: "Dist - (Acer.)",
-                    isActive: false,
-                    isExpanded: menuOpen,
-                    originDelta: originDelta,
-                    index: 7
-                ) {
-                    coordinator.adjustFollowDistance(makeFarther: false)
-                }
-
-                DetachedMenuChip(
-                    icon: "arrow.up.left.and.arrow.down.right",
-                    label: "Dist + (Alej.)",
-                    isActive: false,
-                    isExpanded: menuOpen,
-                    originDelta: originDelta,
-                    index: 8
-                ) {
-                    coordinator.adjustFollowDistance(makeFarther: true)
-                }
-
                 DetachedMenuChip(
                     icon: "scope",
                     label: String(format: "Fijar Aqui (%.2fm)", snap.targetFollowDistM),
                     isActive: false,
                     isExpanded: menuOpen,
                     originDelta: originDelta,
-                    index: 9
+                    index: 7
                 ) {
                     coordinator.calibrateCurrentFollowDistance()
                 }
-            }
 
-            // Fila 4: Acciones fisicas del dron (Despegar, Aterrizar, RTH, Armar)
-            HStack(spacing: 7) {
                 DetachedMenuChip(
                     icon: "arrow.up.to.line",
                     label: "Despegar",
                     isActive: false,
                     isExpanded: menuOpen,
                     originDelta: originDelta,
-                    index: 10
+                    index: 8
                 ) {
                     coordinator.takeoff()
                     closeMenu()
@@ -512,21 +522,9 @@ struct TacticalHUDView: View {
                     isActive: false,
                     isExpanded: menuOpen,
                     originDelta: originDelta,
-                    index: 11
+                    index: 9
                 ) {
                     coordinator.land()
-                    closeMenu()
-                }
-
-                DetachedMenuChip(
-                    icon: "house",
-                    label: "RTH",
-                    isActive: false,
-                    isExpanded: menuOpen,
-                    originDelta: originDelta,
-                    index: 12
-                ) {
-                    coordinator.returnHome()
                     closeMenu()
                 }
 
@@ -536,13 +534,13 @@ struct TacticalHUDView: View {
                     isActive: coordinator.isArmed,
                     isExpanded: menuOpen,
                     originDelta: originDelta,
-                    index: 13
+                    index: 10
                 ) {
                     coordinator.toggleArm()
                 }
             }
 
-            // Fila 5: Camara e Inversores de Ejes
+            // Fila 4: Camara e Inversores de Ejes
             HStack(spacing: 7) {
                 DetachedMenuChip(
                     icon: "camera.rotate",
@@ -550,7 +548,7 @@ struct TacticalHUDView: View {
                     isActive: !coordinator.usingPhoneCamera,
                     isExpanded: menuOpen,
                     originDelta: originDelta,
-                    index: 14
+                    index: 11
                 ) {
                     coordinator.toggleCameraSource()
                 }
@@ -561,7 +559,7 @@ struct TacticalHUDView: View {
                     isActive: machine.invertPitchAxis,
                     isExpanded: menuOpen,
                     originDelta: originDelta,
-                    index: 15
+                    index: 12
                 ) {
                     coordinator.toggleInvertPitch()
                 }
@@ -572,7 +570,7 @@ struct TacticalHUDView: View {
                     isActive: machine.invertYawRollAxis,
                     isExpanded: menuOpen,
                     originDelta: originDelta,
-                    index: 16
+                    index: 13
                 ) {
                     coordinator.toggleInvertYawRoll()
                 }
@@ -588,6 +586,21 @@ struct TacticalHUDView: View {
                 )
         )
         .position(x: panelCenterX, y: panelCenterY)
+    }
+
+    private func activeModeBadgeIcon(for mode: FlightMode) -> String? {
+        switch mode {
+        case .followMe:
+            return "figure.walk"
+        case .patrol5x5:
+            return "square.dashed"
+        case .scanSmoke, .fireVerify, .fireConfirmed:
+            return "dot.radiowaves.left.and.right"
+        case .manualIdle:
+            return "pause.circle"
+        case .emergencyStop:
+            return nil
+        }
     }
 
     // MARK: - Barra Superior Monocromatica
