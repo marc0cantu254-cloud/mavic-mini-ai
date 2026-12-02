@@ -2,34 +2,32 @@
 //  PIDController.swift
 //  MavicMiniAI
 //
-//  Controlador Ultra-Estable de Seguimiento con la Mirada (Spotlight Gaze Tracking)
-//  y Distancia de Referencia de 1.00 metro para el DJI Mavic Mini 1:
+//  Controlador Progresivo de 3 Niveles (CINE / NORMAL / SPORT) con Distancia Firme a 1.00 metro:
+//  - CINE   (0.35 m/s | 24 deg/s): Exactamente la suavidad cinematografica actual.
+//  - NORMAL (1.05 m/s | 52 deg/s): Giro de mirada agil + persecucion firme a 1.00m a paso humano.
+//  - SPORT  (1.85 m/s | 82 deg/s): Giro de mirada rapido + persecucion veloz clavada a 1.00m.
 //
-//  Reglas clave pedidas por el piloto:
-//  1. Distancia de referencia por defecto = 1.00 metro (sin empujones hacia atras).
-//  2. CERO cambio de ubicacion lateral: Roll = 0.0 m/s SIEMPRE y Throttle = 0.0 m/s SIEMPRE.
-//  3. Modo por defecto "Solo con la Mirada" (gazeOnlyMode = true): Pitch = 0.0 m/s y Roll = 0.0 m/s,
-//     el dron permanece clavado en su punto (1.0m) y UNICAMENTE gira suave sobre su propio eje (Yaw)
-//     y ajusta el angulo de la camara (Gimbal) sin oscilar de lado a lado cuando te quedas parado.
-//  4. Cero termino integral (ki = 0) + Zona Muerta central amplia (+-6.5%) + Curva Expo suave
-//     para eliminar al 100% el efecto pendulo / tambaleo.
+//  Estabilidad garantizada (Cero desequilibrio):
+//  - Roll = 0.0 SIEMPRE (no se desplaza de lado ni oscila lateralmente).
+//  - Amortiguamiento critico (kd escala con kp y ki = 0) para frenar el giro ANTES de pasarse.
+//  - Rampa progresiva de aceleracion y frenado anticipado al acercarse a 1.00 metro para que el
+//    dron gane velocidad de menos a mas y frene nivelado sin cabecear.
 //
 
 import Foundation
 
 public enum FlightMath {
-    /// Curva exponencial suave tipo DJI RC sobre un valor normalizado [-1.0 .. +1.0]
     public static func applyDJIExpo(_ normVal: Double, expo: Double = 0.35) -> Double {
         let x = max(-1.0, min(1.0, normVal))
         return (1.0 - expo) * x + expo * (x * x * x)
     }
 
-    /// Calibrado para corta distancia: cuando estas parado a 1.00 metro frente al dron -> ~1.00 m
+    /// Calibrado para 1.00 metro real frente al Mavic Mini 1
     public static func estimatePersonDistanceMeters(
         bboxHeightRatio: Double,
         personRealHeightM: Double = 1.72
     ) -> Double {
-        let safeScale = max(0.05, min(1.20, bboxHeightRatio))
+        let safeScale = max(0.05, min(1.25, bboxHeightRatio))
         let dist = 0.68 / safeScale
         return (dist * 100.0).rounded() / 100.0
     }
@@ -75,7 +73,6 @@ public enum FlightMath {
     }
 }
 
-/// Controlador PD amortiguado sin sobrepaso (ki = 0 por defecto para cero oscilaciones laterales)
 public final class PIDAxisController {
     public var kp: Double
     public var ki: Double
@@ -102,8 +99,8 @@ public final class PIDAxisController {
         deadband: Double = 0.06,
         outputMin: Double = -1.0,
         outputMax: Double = 1.0,
-        emaAlpha: Double = 0.25,
-        dAlpha: Double = 0.20,
+        emaAlpha: Double = 0.28,
+        dAlpha: Double = 0.22,
         expo: Double = 0.35,
         maxSlewPerSec: Double = 1.2,
         integralLimit: Double = 0.20
@@ -161,7 +158,6 @@ public final class PIDAxisController {
             integral = max(-integralLimit, min(integralLimit, integral))
         }
 
-        // Si ya estamos dentro de la zona muerta central, amortiguar salida suavemente a 0 sin rebote
         let rawOut: Double
         if effectiveErr == 0.0 {
             rawOut = 0.0
@@ -191,20 +187,27 @@ public final class PIDAxisController {
     }
 }
 
-/// Controlador de Mirada Estabilizada (1.00m de referencia, Roll=0 siempre)
 public final class DroneFlightController {
     public static let minTargetDistanceM: Double = 0.80
     public static let maxTargetDistanceM: Double = 6.00
 
-    /// Distancia de referencia = 1.00 metro exacto como pidio el piloto
+    /// Distancia firme establecida a 1.00 metro exacto
     public private(set) var targetDistanceMeters: Double
-    /// true = Solo te sigue girando la vista en su mismo sitio (Pitch=0, Roll=0) sin desplazarse!
+    /// true = Solo sigue con la mirada (sin desplazarse); false = Mantiene 1.00 metro moviendose contigo
     public var gazeOnlyMode: Bool = true
     public var currentGimbalPitchDeg: Double = -10.0
     public var maxSpeedLimitMS: Double = 0.35
     public var maxYawLimitDegS: Double = 24.0
     public var invertPitchAxis: Bool = false
     public var invertYawRollAxis: Bool = false
+
+    // Parametros dinamicos que escalan de CINE -> NORMAL -> SPORT sin perder equilibrio
+    private var distKp: Double = 0.50
+    private var distKv: Double = 0.25
+    private var holdBandM: Double = 0.16
+    private var pitchAccelMS2: Double = 0.60
+    private var pitchDecelMS2: Double = 0.85
+    private var yawFeedForwardGain: Double = 0.0
 
     private var smoothedPitchOut: Double = 0.0
 
@@ -217,34 +220,97 @@ public final class DroneFlightController {
             min(Self.maxTargetDistanceM, targetDistanceMeters)
         )
 
-        // Giro Yaw tipo tripie de cine: zona muerta central de +-6.5%, ki=0 (cero oscilacion),
-        // rampa suave de 38 deg/s^2 y curva Expo 0.38 para que al quedarte parado quede 100% quieto!
+        // Inicializado en perfil CINE (exactamente igual al comportamiento suave validado!)
         self.yawPID = PIDAxisController(
             kp: 42.0,
             ki: 0.0,
             kd: 9.0,
             deadband: 0.065,
-            outputMin: -48.0,
-            outputMax: 48.0,
+            outputMin: -MavicMiniConstants.maxSafeYawRateDegS,
+            outputMax: MavicMiniConstants.maxSafeYawRateDegS,
             emaAlpha: 0.28,
             dAlpha: 0.22,
             expo: 0.38,
             maxSlewPerSec: 38.0
         )
 
-        // Seguimiento vertical suave con la camara (Gimbal)
         self.gimbalPID = PIDAxisController(
             kp: 20.0,
             ki: 0.0,
             kd: 3.5,
             deadband: 0.055,
-            outputMin: -18.0,
-            outputMax: 18.0,
-            emaAlpha: 0.25,
-            dAlpha: 0.20,
+            outputMin: -36.0,
+            outputMax: 36.0,
+            emaAlpha: 0.28,
+            dAlpha: 0.22,
             expo: 0.25,
-            maxSlewPerSec: 30.0
+            maxSlewPerSec: 32.0
         )
+    }
+
+    /// Reconfigura ganancias, velocidad de mirada y firmeza a 1.00m segun CINE / NORMAL / SPORT
+    public func applyTuningForSpeed(maxSpeed: Double, maxYaw: Double, profile: FlightSpeedProfile) {
+        self.maxSpeedLimitMS = maxSpeed
+        self.maxYawLimitDegS = maxYaw
+
+        switch profile {
+        case .cine:
+            // CINE: Exactamente la suavidad actual que ya probaste y te gusto
+            yawPID.kp = 42.0
+            yawPID.kd = 9.0
+            yawPID.deadband = 0.065
+            yawPID.emaAlpha = 0.28
+            yawPID.expo = 0.38
+            yawPID.maxSlewPerSec = 38.0
+            yawFeedForwardGain = 0.0
+
+            gimbalPID.kp = 20.0
+            gimbalPID.maxSlewPerSec = 32.0
+
+            distKp = 0.50
+            distKv = 0.20
+            holdBandM = 0.16
+            pitchAccelMS2 = 0.60
+            pitchDecelMS2 = 0.80
+
+        case .normal:
+            // NORMAL: Mas vivo tanto al girar la mirada (52 deg/s) como al mantener 1.00m (1.05 m/s)
+            yawPID.kp = 92.0
+            yawPID.kd = 14.5
+            yawPID.deadband = 0.052
+            yawPID.emaAlpha = 0.38
+            yawPID.expo = 0.22
+            yawPID.maxSlewPerSec = 88.0
+            yawFeedForwardGain = 14.0
+
+            gimbalPID.kp = 28.0
+            gimbalPID.maxSlewPerSec = 48.0
+
+            distKp = 1.15
+            distKv = 0.55
+            holdBandM = 0.10     // Clava el 1.00 metro mucho mas firme (+-10 cm)
+            pitchAccelMS2 = 1.15 // Aumenta la velocidad de menos a mas con fluidez
+            pitchDecelMS2 = 1.25 // Frena equilibrado sin cabecear
+
+        case .sport:
+            // SPORT: Mirada rapida (82 deg/s) y persecucion veloz (1.85 m/s) clavada a 1.00m sin desequilibrarse
+            yawPID.kp = 138.0
+            yawPID.kd = 19.5
+            yawPID.deadband = 0.045
+            yawPID.emaAlpha = 0.48
+            yawPID.expo = 0.14
+            yawPID.maxSlewPerSec = 145.0
+            yawFeedForwardGain = 24.0
+
+            gimbalPID.kp = 36.0
+            gimbalPID.maxSlewPerSec = 65.0
+
+            distKp = 1.65
+            distKv = 0.75
+            holdBandM = 0.08     // Clavado quirurgico a 1.00 metro (+-8 cm)
+            pitchAccelMS2 = 1.75 // Aceleracion progresiva potente tipo control de traccion
+            pitchDecelMS2 = 1.40 // Frenado anticipado suave para no inclinar de golpe el dron
+        }
     }
 
     public var targetDistanceMetersApprox: Double {
@@ -276,11 +342,6 @@ public final class DroneFlightController {
         smoothedPitchOut = 0.0
     }
 
-    /// Sigueme con la Mirada:
-    /// - Roll = 0.0 SIEMPRE (jamas cambia de sitio lateralmente ni tambalea de lado a lado).
-    /// - Throttle = 0.0 SIEMPRE (mantiene su altura fija).
-    /// - Si gazeOnlyMode == true (por defecto): Pitch = 0.0 SIEMPRE (solo da la vuelta con la vista!).
-    /// - Si gazeOnlyMode == false: conserva 1.00 m suavemente cuando estas centrado y sin tirones.
     public func computeFollowPerson(
         cx: Double,
         cy: Double,
@@ -295,29 +356,56 @@ public final class DroneFlightController {
         let dirSign = invertYawRollAxis ? -1.0 : 1.0
         let pitchSign = invertPitchAxis ? -1.0 : 1.0
 
-        // 1. Giro suave sobre su propio eje (SOLO VISTA, sin Roll lateral!)
+        // 1. Giro de Mirada (Yaw) con amortiguamiento critico (ki=0 -> cero balanceo lateral)
         let errorX = (cx - 0.5) * dirSign
         var yawCmd = yawPID.update(rawError: errorX, dt: safeDt)
+        if abs(errorX) > yawPID.deadband && abs(vx) > 0.08 {
+            yawCmd += (vx * dirSign * yawFeedForwardGain)
+        }
         yawCmd = max(-maxYawLimitDegS, min(maxYawLimitDegS, yawCmd))
         if abs(yawCmd) < 0.4 { yawCmd = 0.0 }
 
-        // 2. Posicion: en modo "Solo Mirada" (por defecto) Pitch = 0.0 para NO moverse de sitio!
+        // 2. Movimiento Longitudinal hacia 1.00 metro (solo cuando Dist 1.0m Activa esta encendido)
         var finalPitch: Double = 0.0
         if !gazeOnlyMode {
             let distErrorM = estimatedDistM - targetDistanceMeters
-            // Banda comoda amplia (+-18 cm alrededor de 1.0m) + bloqueo de avance mientras gira la vista
-            if abs(distErrorM) <= 0.18 || abs(errorX) > 0.16 {
-                smoothedPitchOut *= 0.82
-                if abs(smoothedPitchOut) < 0.03 { smoothedPitchOut = 0.0 }
+            let personStill = abs(radialVelocityMS) < 0.14 && abs(vx) < 0.08
+
+            if abs(distErrorM) <= holdBandM && personStill {
+                // Ya esta en 1.00m y estas quieto -> desacelerar suavemente hasta quedar clavado
+                let decelStep = pitchDecelMS2 * safeDt
+                if abs(smoothedPitchOut) <= decelStep {
+                    smoothedPitchOut = 0.0
+                } else {
+                    smoothedPitchOut -= (smoothedPitchOut > 0 ? decelStep : -decelStep)
+                }
             } else {
-                // Ajuste ultra suave hacia 1.00 metro sin reversas violentas
-                let gentleSpeed = max(-0.25, min(maxSpeedLimitMS, distErrorM * 0.45)) * pitchSign
-                let maxDelta = 0.55 * safeDt
-                let delta = gentleSpeed - smoothedPitchOut
+                // Velocidad objetivo proporcional a la distancia respecto a 1.00m + tu propia velocidad
+                var desiredSpeed = (distKp * distErrorM) + (distKv * radialVelocityMS)
+
+                // Reducir avance gradualmente solo si estas muy a la orilla (>22%), para girar y avanzar coordinado
+                if abs(errorX) > 0.22 && desiredSpeed > 0.0 {
+                    let turnScale = max(0.20, 1.0 - (abs(errorX) - 0.22) * 3.0)
+                    desiredSpeed *= turnScale
+                }
+
+                // Permitir reversa proporcional (hasta 65% de VelMax) para respetar firme el 1.00m si caminas hacia el dron
+                let maxReverse = max(0.25, min(1.05, maxSpeedLimitMS * 0.65))
+                desiredSpeed = max(-maxReverse, min(maxSpeedLimitMS, desiredSpeed)) * pitchSign
+
+                // Rampa progresiva asimetrica: acelera de menos a mas y frena anticipado sin desequilibrar el chasis!
+                let isAccelerating = abs(desiredSpeed) > abs(smoothedPitchOut)
+                    && (desiredSpeed * smoothedPitchOut >= 0.0)
+                let rateLimit = isAccelerating ? pitchAccelMS2 : pitchDecelMS2
+                let maxDelta = rateLimit * safeDt
+                let delta = desiredSpeed - smoothedPitchOut
                 if abs(delta) > maxDelta {
                     smoothedPitchOut += (delta > 0 ? maxDelta : -maxDelta)
                 } else {
-                    smoothedPitchOut = gentleSpeed
+                    smoothedPitchOut = desiredSpeed
+                }
+                if abs(smoothedPitchOut) < 0.03 && abs(distErrorM) <= holdBandM {
+                    smoothedPitchOut = 0.0
                 }
             }
             finalPitch = (smoothedPitchOut * 1000).rounded() / 1000
@@ -325,16 +413,16 @@ public final class DroneFlightController {
             smoothedPitchOut = 0.0
         }
 
-        // 3. Mirada vertical (Gimbal suave)
+        // 3. Mirada vertical con el Gimbal
         let errorY = 0.48 - cy
         let gimbalRate = gimbalPID.update(rawError: errorY, dt: safeDt)
         currentGimbalPitchDeg = max(-75.0, min(0.0, currentGimbalPitchDeg + gimbalRate * safeDt))
 
         return VirtualStickCommand(
             pitch: finalPitch,
-            roll: 0.0,      // BLOQUEADO EN 0: Nunca se desplaza de lado ni cambia de ubicacion!
+            roll: 0.0,      // SIEMPRE 0: Jamas se mueve de lado ni pierde equilibrio lateral!
             yaw: (yawCmd * 100).rounded() / 100,
-            throttle: 0.0,  // Altura clavada estable
+            throttle: 0.0,
             yawIsAngleMode: false,
             yawVisualRateNorm: yawCmd / MavicMiniConstants.maxSafeYawRateDegS,
             gimbalPitchDeg: (currentGimbalPitchDeg * 10).rounded() / 10

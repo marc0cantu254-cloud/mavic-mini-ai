@@ -81,6 +81,7 @@ public final class DroneStateMachine: ObservableObject {
         )
 
         self.safetyWatchdog.delegate = self
+        self.syncSpeedTuning()
     }
 
     /// Punto focal para activar el Teleobjetivo Digital 2x en VisionPipeline cuando estamos en Sigueme Lejano
@@ -115,8 +116,7 @@ public final class DroneStateMachine: ObservableObject {
     public func setSpeedProfile(_ profile: FlightSpeedProfile) {
         speedProfile = profile
         maxSpeedMS = profile.defaultSpeedMS
-        controller.maxSpeedLimitMS = maxSpeedMS
-        controller.maxYawLimitDegS = profile.maxYawRateDegS
+        syncSpeedTuning()
     }
 
     public func toggleGazeOnlyFollow() {
@@ -125,19 +125,37 @@ public final class DroneStateMachine: ObservableObject {
     }
 
     public func adjustSpeedLimit(makeFaster: Bool) {
-        let step = makeFaster ? 0.10 : -0.10
-        maxSpeedMS = ((max(0.20, min(1.20, maxSpeedMS + step))) * 100).rounded() / 100
-        controller.maxSpeedLimitMS = maxSpeedMS
-        if maxSpeedMS <= 0.45 {
+        let step = makeFaster ? 0.15 : -0.15
+        maxSpeedMS = ((max(0.20, min(MavicMiniConstants.maxSafeAutonomousSpeedMS, maxSpeedMS + step))) * 100).rounded() / 100
+        if maxSpeedMS <= 0.55 {
             speedProfile = .cine
-            controller.maxYawLimitDegS = 24.0
-        } else if maxSpeedMS <= 0.85 {
+        } else if maxSpeedMS <= 1.35 {
             speedProfile = .normal
-            controller.maxYawLimitDegS = 34.0
         } else {
             speedProfile = .sport
-            controller.maxYawLimitDegS = 48.0
         }
+        syncSpeedTuning(customSpeedOverride: maxSpeedMS)
+    }
+
+    private func syncSpeedTuning(customSpeedOverride: Double? = nil) {
+        let spd = customSpeedOverride ?? speedProfile.defaultSpeedMS
+        // Escalar tambien la velocidad de mirada proporcionalmente si el usuario sube/baja con Vel + / Vel -
+        let yawLimit: Double
+        switch speedProfile {
+        case .cine:
+            yawLimit = max(18.0, min(34.0, 24.0 * (spd / 0.35)))
+            virtualStickManager.maxPitchStepPerTick = 0.035  // 0.70 m/s^2 (suave Cine)
+            virtualStickManager.maxYawStepPerTick = 2.2      // 44 deg/s^2
+        case .normal:
+            yawLimit = max(38.0, min(65.0, 52.0 * (spd / 1.05)))
+            virtualStickManager.maxPitchStepPerTick = 0.068  // 1.36 m/s^2 (progresivo Normal)
+            virtualStickManager.maxYawStepPerTick = 4.8      // 96 deg/s^2
+        case .sport:
+            yawLimit = max(65.0, min(85.0, 82.0 * (spd / 1.85)))
+            virtualStickManager.maxPitchStepPerTick = 0.095  // 1.90 m/s^2 (potente y progresivo Sport)
+            virtualStickManager.maxYawStepPerTick = 7.5      // 150 deg/s^2
+        }
+        controller.applyTuningForSpeed(maxSpeed: spd, maxYaw: yawLimit, profile: speedProfile)
     }
 
     public func toggleInvertPitch() {
@@ -420,14 +438,13 @@ public final class DroneStateMachine: ObservableObject {
                         )
                 }
             } else {
-                // Si no hay nadie todavia o saliste por una orilla:
-                // - Si no saliste por una orilla (lastExitDirectionX == 0), quedarse 100% QUIETO en su sitio!
-                // - Si saliste por una orilla, girar muy suave (12 deg/s) maximo 3.5s y luego esperar quieto.
+                // Si saliste de camara, girar en tu busqueda a velocidad acorde al modo (Cine 12, Normal 22, Sport 32 d/s)
                 searchElapsedSec += safeDt
                 let dirSign = invertYawRollAxis ? -1.0 : 1.0
+                let searchRate: Double = (speedProfile == .cine) ? 12.0 : ((speedProfile == .normal) ? 22.0 : 32.0)
                 let searchYaw: Double
                 if personTracker.lastExitDirectionX != 0.0 && searchElapsedSec <= 3.5 {
-                    searchYaw = personTracker.lastExitDirectionX * 12.0 * dirSign
+                    searchYaw = personTracker.lastExitDirectionX * searchRate * dirSign
                 } else {
                     searchYaw = 0.0
                 }

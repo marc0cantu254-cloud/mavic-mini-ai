@@ -50,11 +50,13 @@ public final class VirtualStickManager: NSObject {
     private var gimbalTickCounter: Int = 0
     private var lastAppliedGimbalDeg: Double = -14.0
 
-    // Amortiguador fisico a 20 Hz para impedir movimientos bruscos o tambaleos al cambiar de modo
+    // Amortiguador fisico progresivo a 20 Hz (escala con el modo CINE / NORMAL / SPORT sin dejar cabecear al dron)
     private var dampedPitch: Double = 0.0
     private var dampedRoll: Double = 0.0
     private var dampedYawRate: Double = 0.0
     private var dampedThrottle: Double = 0.0
+    public var maxPitchStepPerTick: Double = 0.035   // CINE: 0.70 m/s^2 | NORMAL: 1.35 m/s^2 | SPORT: 1.90 m/s^2
+    public var maxYawStepPerTick: Double = 2.2       // CINE: 44 d/s^2   | NORMAL: 95 d/s^2   | SPORT: 150 d/s^2
     private var yawModeSwitchCooldownTicks: Int = 0
 
     public init(safetyWatchdog: SafetyWatchdog) {
@@ -242,11 +244,18 @@ public final class VirtualStickManager: NSObject {
             dampedYawRate = 0.0
             dampedThrottle = 0.0
         } else {
-            dampedPitch = Self.approach(dampedPitch, target: targetCmd.pitch, maxDelta: 0.035)
-            dampedRoll = Self.approach(dampedRoll, target: targetCmd.roll, maxDelta: 0.035)
-            dampedThrottle = Self.approach(dampedThrottle, target: targetCmd.throttle, maxDelta: 0.030)
+            // Al frenar (volver hacia 0), limitar desaceleracion maxima a 0.068 por tick (1.36 m/s^2)
+            // para que incluso viniendo rapido en modo Sport el dron frene nivelado sin desequilibrarse!
+            let isBrakingPitch = abs(targetCmd.pitch) < abs(dampedPitch)
+            let effPitchStep = isBrakingPitch ? min(maxPitchStepPerTick, 0.068) : maxPitchStepPerTick
+            let isBrakingRoll = abs(targetCmd.roll) < abs(dampedRoll)
+            let effRollStep = isBrakingRoll ? min(maxPitchStepPerTick, 0.068) : maxPitchStepPerTick
+
+            dampedPitch = Self.approach(dampedPitch, target: targetCmd.pitch, maxDelta: effPitchStep)
+            dampedRoll = Self.approach(dampedRoll, target: targetCmd.roll, maxDelta: effRollStep)
+            dampedThrottle = Self.approach(dampedThrottle, target: targetCmd.throttle, maxDelta: 0.035)
             if !targetCmd.yawIsAngleMode {
-                dampedYawRate = Self.approach(dampedYawRate, target: targetCmd.yaw, maxDelta: 2.2)
+                dampedYawRate = Self.approach(dampedYawRate, target: targetCmd.yaw, maxDelta: maxYawStepPerTick)
             } else {
                 dampedYawRate = 0.0
             }

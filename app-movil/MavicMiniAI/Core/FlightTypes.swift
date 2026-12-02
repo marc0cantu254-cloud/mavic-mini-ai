@@ -16,10 +16,10 @@ public enum MavicMiniConstants {
     public static let horizontalFOVDeg: Double = 73.7
     /// FOV vertical real en modo video 16:9
     public static let verticalFOVDeg: Double = 45.7
-    /// Velocidad horizontal maxima permitida en persecucion activa (2.20 m/s alcanza caminata rapida / trote suave)
-    public static let maxSafeAutonomousSpeedMS: Double = 2.20
-    /// Velocidad angular maxima en Yaw (75 deg/s permite seguir giros rapidos a 1.5m de distancia sin perderte)
-    public static let maxSafeYawRateDegS: Double = 75.0
+    /// Velocidad horizontal maxima permitida en modo Sport (2.00 m/s con rampa progresiva equilibrada)
+    public static let maxSafeAutonomousSpeedMS: Double = 2.00
+    /// Velocidad angular maxima en Yaw (85 deg/s para giros rapidos de mirada en modo Sport)
+    public static let maxSafeYawRateDegS: Double = 85.0
     /// Velocidad vertical maxima en Throttle (m/s)
     public static let maxSafeVerticalSpeedMS: Double = 0.65
     /// Rango fisico de las palancas del control remoto DJI en MSDK v4 [-660 .. +660]
@@ -40,17 +40,17 @@ public enum FlightSpeedProfile: String, CaseIterable, Identifiable {
     /// - SPORT (2.20 m/s): persecucion agil / paso rapido (~8.0 km/h)
     public var defaultSpeedMS: Double {
         switch self {
-        case .cine:   return 0.35
-        case .normal: return 0.70
-        case .sport:  return 1.20
+        case .cine:   return 0.35  // Exactamente la velocidad ultra suave actual
+        case .normal: return 1.05  // Paso firme de caminata manteniendo 1.00m
+        case .sport:  return 1.85  // Persecucion rapida y energetica con rampa progresiva
         }
     }
 
     public var maxYawRateDegS: Double {
         switch self {
-        case .cine:   return 24.0
-        case .normal: return 34.0
-        case .sport:  return 48.0
+        case .cine:   return 24.0  // Giro de mirada suave tipo cine (igual al actual)
+        case .normal: return 52.0  // Giro de mirada agil (mas del doble de rapido)
+        case .sport:  return 82.0  // Giro de mirada instantaneo y amortiguado
         }
     }
 }

@@ -238,17 +238,24 @@ public final class TargetPersonTracker {
             vy = 0.62 * vy + 0.38 * instVY
 
             let prevDistM = estimatedDistanceM
-            // Suavizado alto para eliminar cualquier temblor en la mirada cuando te quedas parado
-            let newScale = 0.65 * currentScale + 0.35 * match.effectiveScale
+            // Filtro Adaptativo Inteligente:
+            // - Si estas quieto, suaviza fuerte (cero temblor).
+            // - Si te mueves rapido, responde al instante sin retraso para que Normal y Sport vuelen!
+            let motionMag = hypot(match.cx - currentCX, match.cy - currentCY)
+            let scaleDiff = abs(match.effectiveScale - currentScale)
+            let posAlpha = motionMag > 0.045 ? 0.75 : 0.35
+            let scaleAlpha = scaleDiff > 0.05 ? 0.62 : 0.32
+
+            let newScale = (1.0 - scaleAlpha) * currentScale + scaleAlpha * match.effectiveScale
             let newDistM = FlightMath.estimatePersonDistanceMeters(bboxHeightRatio: newScale)
 
-            let instRadialMS = max(-1.5, min(1.5, (newDistM - prevDistM) / visionDt))
-            radialVelocityMS = 0.75 * radialVelocityMS + 0.25 * instRadialMS
+            let instRadialMS = max(-2.2, min(2.2, (newDistM - prevDistM) / visionDt))
+            radialVelocityMS = 0.65 * radialVelocityMS + 0.35 * instRadialMS
 
-            currentCX = 0.55 * currentCX + 0.45 * match.cx
-            currentCY = 0.55 * currentCY + 0.45 * match.cy
-            currentW = 0.70 * currentW + 0.30 * match.w
-            currentH = 0.70 * currentH + 0.30 * match.h
+            currentCX = (1.0 - posAlpha) * currentCX + posAlpha * match.cx
+            currentCY = (1.0 - posAlpha) * currentCY + posAlpha * match.cy
+            currentW = 0.65 * currentW + 0.35 * match.w
+            currentH = 0.65 * currentH + 0.35 * match.h
             currentScale = newScale
             estimatedDistanceM = newDistM
             lastConfidence = match.confidence
