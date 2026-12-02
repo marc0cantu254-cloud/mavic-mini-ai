@@ -290,7 +290,10 @@ struct TacticalHUDView: View {
             VirtualJoystickView(
                 title: "Pitch / Roll",
                 diameter: 150,
-                aiNeedle: CGPoint(x: snap.command.roll / 0.85, y: snap.command.pitch / 0.85)
+                aiNeedle: CGPoint(
+                    x: snap.command.roll / max(0.3, machine.maxSpeedMS),
+                    y: snap.command.pitch / max(0.3, machine.maxSpeedMS)
+                )
             ) { coordinator.rightStick = $0 }
         }
     }
@@ -317,11 +320,12 @@ struct TacticalHUDView: View {
 
     private var speedAndCalibrationRow: some View {
         HStack(spacing: 5) {
-            utilityButton("Modo:\(machine.speedProfile == .cine ? "CINE" : (machine.speedProfile == .normal ? "NORM" : "SPORT"))", color: .indigo) {
+            utilityButton("Modo:\(machine.speedProfile.rawValue)", color: .indigo) {
                 coordinator.cycleSpeedProfile()
             }
             utilityButton("Vel -", color: .cyan) { coordinator.adjustSpeed(makeFaster: false) }
             utilityButton("Vel +", color: .cyan) { coordinator.adjustSpeed(makeFaster: true) }
+            utilityButton("FijarAqui", color: .mint) { coordinator.calibrateCurrentFollowDistance() }
             utilityButton(
                 machine.invertPitchAxis ? "Avance:INV" : "Inv.Avance",
                 color: machine.invertPitchAxis ? .orange : .gray

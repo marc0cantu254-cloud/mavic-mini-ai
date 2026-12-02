@@ -43,6 +43,8 @@ public final class FlightCoordinator: ObservableObject {
     private let phoneCamera = PhoneCameraFrameSource()
     private var controlTimer: Timer?
     private var lastTickTime: TimeInterval = ProcessInfo.processInfo.systemUptime
+    private var visionSequence: UInt64 = 0
+    private var visionTimestamp: TimeInterval = 0
     private var simulatedTelemetry = DroneTelemetry()
 
     #if canImport(DJISDK)
@@ -77,6 +79,8 @@ public final class FlightCoordinator: ObservableObject {
         vision.onOutput = { [weak self] output in
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                self.visionSequence = output.frameSequence
+                self.visionTimestamp = output.timestamp
                 self.detections = output.detections
                 self.frontalHazard = output.frontalHazard
                 self.telephotoActive = output.telephotoActive
@@ -183,6 +187,8 @@ public final class FlightCoordinator: ObservableObject {
             dt: dt,
             telemetry: tel,
             detections: detections,
+            visionSequence: visionSequence,
+            visionTimestamp: visionTimestamp,
             frontalHazardScore: frontalHazard,
             manualSticks: manual
         )
@@ -191,7 +197,11 @@ public final class FlightCoordinator: ObservableObject {
             integrateSimulatedTelemetry(dt: dt, cmd: snap.command)
         }
 
-        vision.update(advancing: snap.command.pitch > 0.02, focus: stateMachine.longRangeFocusPoint)
+        vision.update(
+            advancing: snap.command.pitch > 0.02,
+            followMeActive: stateMachine.mode == .followMe,
+            focus: stateMachine.longRangeFocusPoint
+        )
         telemetry = tel
     }
 
@@ -241,6 +251,15 @@ public final class FlightCoordinator: ObservableObject {
 
     public func adjustFollowDistance(makeFarther: Bool) {
         stateMachine.adjustFollowDistance(makeFarther: makeFarther)
+        objectWillChange.send()
+    }
+
+    public func calibrateCurrentFollowDistance() {
+        if let locked = stateMachine.calibrateFollowDistanceToCurrentPerson() {
+            actionMessage = String(format: "Distancia Sigueme fijada exactamente a %.2f m!", locked)
+        } else {
+            actionMessage = "Ponte frente a la camara en Sigueme primero para fijar tu distancia"
+        }
         objectWillChange.send()
     }
 

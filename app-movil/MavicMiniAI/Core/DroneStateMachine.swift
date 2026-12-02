@@ -26,7 +26,7 @@ public final class DroneStateMachine: ObservableObject {
     @Published public private(set) var mode: FlightMode = .manualIdle
     @Published public private(set) var latestSnapshot: StateMachineSnapshot
     @Published public private(set) var speedProfile: FlightSpeedProfile = .normal
-    @Published public private(set) var maxSpeedMS: Double = 0.55
+    @Published public private(set) var maxSpeedMS: Double = 1.30
     @Published public private(set) var invertPitchAxis: Bool = false
     @Published public private(set) var invertYawRollAxis: Bool = false
 
@@ -41,7 +41,7 @@ public final class DroneStateMachine: ObservableObject {
     private var patrolLegIdx: Int = 0
     private var patrolLegDistM: Double = 0.0
     private var patrolTurning: Bool = false
-    private var patrolSpeedMS: Double { min(0.75, maxSpeedMS) }
+    private var patrolSpeedMS: Double { min(0.85, maxSpeedMS) }
 
     private var verifyElapsedSec: Double = 0.0
     private var verifyHistory: [Bool] = []
@@ -54,12 +54,12 @@ public final class DroneStateMachine: ObservableObject {
 
     public init(
         patrolSideMeters: Double = 5.0,
-        targetPersonHeightRatio: Double = 0.58,
+        targetDistanceMeters: Double = 1.50,
         safetyWatchdog: SafetyWatchdog = SafetyWatchdog()
     ) {
         self.patrolSideMeters = patrolSideMeters
-        self.controller = DroneFlightController(targetPersonHeightRatio: targetPersonHeightRatio)
-        self.personTracker = TargetPersonTracker(maxCoastSeconds: 4.0)
+        self.controller = DroneFlightController(targetDistanceMeters: targetDistanceMeters)
+        self.personTracker = TargetPersonTracker(maxCoastSeconds: 4.5)
         self.safetyWatchdog = safetyWatchdog
         self.virtualStickManager = VirtualStickManager(safetyWatchdog: safetyWatchdog)
 
@@ -69,7 +69,7 @@ public final class DroneStateMachine: ObservableObject {
             statusBanner: "HOVER ESTABLE - Listo",
             trackedPerson: nil,
             estimatedPersonDistM: nil,
-            targetFollowDistM: FlightMath.estimatePersonDistanceMeters(bboxHeightRatio: targetPersonHeightRatio),
+            targetFollowDistM: targetDistanceMeters,
             fireVerifyProgress: 0.0,
             confirmedFireAlert: nil,
             frontalHazardScore: 0.0,
@@ -95,6 +95,12 @@ public final class DroneStateMachine: ObservableObject {
         return newDist
     }
 
+    @discardableResult
+    public func calibrateFollowDistanceToCurrentPerson() -> Double? {
+        guard personTracker.isLocked else { return nil }
+        return controller.lockTargetDistance(personTracker.estimatedDistanceM)
+    }
+
     public func cycleSpeedProfile() {
         switch speedProfile {
         case .cine:   setSpeedProfile(.normal)
@@ -111,18 +117,18 @@ public final class DroneStateMachine: ObservableObject {
     }
 
     public func adjustSpeedLimit(makeFaster: Bool) {
-        let step = makeFaster ? 0.10 : -0.10
-        maxSpeedMS = ((max(0.20, min(0.85, maxSpeedMS + step))) * 100).rounded() / 100
+        let step = makeFaster ? 0.15 : -0.15
+        maxSpeedMS = ((max(0.20, min(MavicMiniConstants.maxSafeAutonomousSpeedMS, maxSpeedMS + step))) * 100).rounded() / 100
         controller.maxSpeedLimitMS = maxSpeedMS
-        if maxSpeedMS <= 0.35 {
+        if maxSpeedMS <= 0.65 {
             speedProfile = .cine
-            controller.maxYawLimitDegS = 22.0
-        } else if maxSpeedMS <= 0.65 {
+            controller.maxYawLimitDegS = 38.0
+        } else if maxSpeedMS <= 1.55 {
             speedProfile = .normal
-            controller.maxYawLimitDegS = 34.0
+            controller.maxYawLimitDegS = 58.0
         } else {
             speedProfile = .sport
-            controller.maxYawLimitDegS = 45.0
+            controller.maxYawLimitDegS = 75.0
         }
     }
 
@@ -211,6 +217,8 @@ public final class DroneStateMachine: ObservableObject {
         dt: Double,
         telemetry: DroneTelemetry,
         detections: [DetectionBox],
+        visionSequence: UInt64 = 0,
+        visionTimestamp: TimeInterval = 0,
         frontalHazardScore: Double,
         manualSticks: ManualStickInput? = nil
     ) -> StateMachineSnapshot {
@@ -339,10 +347,17 @@ public final class DroneStateMachine: ObservableObject {
             }
 
         case .followMe:
-            trackedPerson = personTracker.update(personDetections: personBoxes, dt: safeDt)
+            let currentYawRate = virtualStickManager.lastSentCommand.yawIsAngleMode
+                ? 0.0 : virtualStickManager.lastSentCommand.yaw
+            trackedPerson = personTracker.update(
+                personDetections: personBoxes,
+                frameSequence: visionSequence,
+                frameTimestamp: visionTimestamp,
+                controlDt: safeDt,
+                droneYawRateDegS: currentYawRate
+            )
             let targetM = controller.targetDistanceMetersApprox
             if let sticks = manualSticks, sticks.maxDeflection > 0.08 {
-                // Permitir correccion manual temporal con joystick sin salirse del modo Sigueme!
                 let pitchSign = invertPitchAxis ? -1.0 : 1.0
                 let yawRollSign = invertYawRollAxis ? -1.0 : 1.0
                 cmd = VirtualStickCommand(
@@ -356,34 +371,43 @@ public final class DroneStateMachine: ObservableObject {
                 )
                 banner = "SIGUEME ACTIVO (Ajuste manual temporal - Suelta el stick para continuar)"
             } else if let tp = trackedPerson {
-                let distM = FlightMath.estimatePersonDistanceMeters(bboxHeightRatio: tp.h)
-                estPersonDistM = distM
+                estPersonDistM = tp.estimatedDistanceM
                 cmd = controller.computeFollowPerson(
                     cx: tp.cx,
                     cy: tp.cy,
-                    bboxH: tp.h,
+                    estimatedDistM: tp.estimatedDistanceM,
                     vx: tp.vx,
                     vy: tp.vy,
+                    radialVelocityMS: tp.radialVelocityMS,
+                    droneAltitudeM: telemetry.altitudeM,
                     dt: safeDt
                 )
                 if tp.isCoasting {
-                    cmd.pitch = 0.0
-                    banner = String(format: "SIGUEME PERSISTENTE [ID #%d] (~%.1fm) - Manteniendo rastreo...", tp.targetID, distM)
-                } else if cmd.pitch == 0.0 && abs(cmd.yaw) < 0.5 {
+                    // NO frenar de golpe si se pierde 1 o 2 cuadros: decaer suavemente manteniendo persecucion!
+                    let coastDecay = max(0.0, 1.0 - tp.coastProgress * 1.45)
+                    cmd.pitch = (cmd.pitch * coastDecay * 1000).rounded() / 1000
+                    cmd.roll = (cmd.roll * coastDecay * 1000).rounded() / 1000
                     banner = String(
-                        format: "SIGUEME ENCLAVADO A ~%.1fm (Meta %.1fm) - Quieto hasta que te muevas",
-                        distM, targetM
+                        format: "PERSIGUIENDO [ID #%d] (~%.1fm) - Prediccion cinematica activa...",
+                        tp.targetID, tp.estimatedDistanceM
+                    )
+                } else if cmd.pitch == 0.0 && abs(cmd.yaw) < 0.8 {
+                    banner = String(
+                        format: "ENCLAVADO A %.2fm (Meta %.2fm) - Quieto esperando que te muevas",
+                        tp.estimatedDistanceM, targetM
                     )
                 } else {
                     banner = String(
-                        format: "SIGUEME [ID #%d] Dist: ~%.1fm (Meta: %.1fm) | Vel %+.2fm/s (Tope %.2fm/s)",
-                        tp.targetID, distM, targetM, cmd.pitch, maxSpeedMS
+                        format: "PERSIGUIENDO [ID #%d] %.2fm -> Meta %.2fm | Avance %+.2fm/s | Giro %+.0fd/s",
+                        tp.targetID, tp.estimatedDistanceM, targetM, cmd.pitch, cmd.yaw
                     )
                 }
             } else {
-                // Busqueda activa persistente: gira suave hacia el ultimo lado donde te vio sin apagar Sigueme!
+                // Busqueda activa inteligente 360: gira resueltamente hacia el ultimo lado por donde saliste!
                 let dirSign = invertYawRollAxis ? -1.0 : 1.0
-                let searchYaw = personTracker.lastExitDirectionX * 14.0 * dirSign
+                let exitDir = personTracker.lastExitDirectionX != 0.0 ? personTracker.lastExitDirectionX : 1.0
+                let searchYaw = exitDir * 25.0 * dirSign
+                controller.currentGimbalPitchDeg = -14.0
                 cmd = VirtualStickCommand(
                     pitch: 0.0,
                     roll: 0.0,
@@ -391,10 +415,10 @@ public final class DroneStateMachine: ObservableObject {
                     throttle: 0.0,
                     yawIsAngleMode: false,
                     yawVisualRateNorm: searchYaw / MavicMiniConstants.maxSafeYawRateDegS,
-                    gimbalPitchDeg: controller.currentGimbalPitchDeg
+                    gimbalPitchDeg: -14.0
                 )
                 banner = String(
-                    format: "SIGUEME PERSISTENTE (Meta %.1fm) - Buscandote para re-enganchar...",
+                    format: "SIGUEME PERSISTENTE (Meta %.2fm) - Girando para re-engancharte...",
                     targetM
                 )
             }
@@ -403,8 +427,8 @@ public final class DroneStateMachine: ObservableObject {
             break
         }
 
-        // Prioridad #2: Escudo Frontal de Profundidad + Flujo Optico TTC
-        if brakeLatched && cmd.pitch > 0.0 {
+        // Prioridad #2: Escudo Frontal SOLO fuera de Sigueme (en Sigueme la distancia hacia ti ya se regula en metros!)
+        if mode != .followMe && brakeLatched && cmd.pitch > 0.0 {
             cmd.pitch = 0.0
             cmd.activeBrake = true
             banner = String(

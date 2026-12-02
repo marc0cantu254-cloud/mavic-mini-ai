@@ -2,12 +2,13 @@
 //  PIDController.swift
 //  MavicMiniAI
 //
-//  Traduccion 1-a-1 en Swift del controlador matematico calibrado en la Fase 1 v2:
-//  - Doble filtro EMA (en error y en derivada) para eliminar vibraciones cuando Core ML
-//    corre a 15 FPS y el Virtual Stick transmite a 20 Hz.
-//  - Curva Expo estilo DJI RC + Zona Muerta continua + Limitador de aceleracion (Slew Rate).
-//  - Seguimiento de largo alcance (~11.4m por defecto, regulable de ~5.5m a ~25m).
-//  - Geolocalizacion remota de incendios por raycasting trigonometrico.
+//  Controlador de Persecucion Metrica Directa (ActiveTrack Pro) para el DJI Mavic Mini 1:
+//  1. Regula la distancia directamente en METROS REALES (por defecto 1.50 m) en lugar de
+//     fraccion cruda de pixeles, por lo que tiene fuerza constante tanto a 1.5m como a 6m!
+//  2. Enclavamiento Estacionario: si estas entre 1.36m y 1.64m y no caminas, clava Pitch = 0.0 m/s.
+//  3. Igualacion Dinamica de Velocidad (Feed-Forward en m/s): suma tu velocidad radial real
+//     (radialVelocityMS) para caminar lento si vas lento, o acelerar hasta 1.3 - 2.2 m/s si vas rapido!
+//  4. Giro rapido (hasta 75 deg/s) + Encuadre Vertical con Gimbal + Asistencia suave de Altura.
 //
 
 import Foundation
@@ -19,15 +20,15 @@ public enum FlightMath {
         return (1.0 - expo) * x + expo * (x * x * x)
     }
 
-    /// Estima la distancia real en metros a una persona en rango cercano/medio (calibrado para 1.5m @ bboxH = 0.58)
+    /// Convierte la escala efectiva compensada (inmune a piernas cortadas) a metros reales.
+    /// Calibrado para Mavic Mini 1: effectiveScale = 0.58 -> 1.50 m.
     public static func estimatePersonDistanceMeters(
         bboxHeightRatio: Double,
         personRealHeightM: Double = 1.72
     ) -> Double {
-        let safeH = max(0.05, min(0.95, bboxHeightRatio))
-        // Calibracion practica en campo (encuadre de dron a corta/media distancia: h=0.58 -> 1.5m)
-        let dist = 0.87 / safeH
-        return (dist * 10.0).rounded() / 10.0
+        let safeScale = max(0.04, min(1.15, bboxHeightRatio))
+        let dist = 0.87 / safeScale
+        return (dist * 100.0).rounded() / 100.0
     }
 
     /// Calcula la coordenada GPS real de una columna de humo o fuego a distancia usando trigonometria
@@ -99,11 +100,11 @@ public final class PIDAxisController {
         deadband: Double = 0.04,
         outputMin: Double = -1.0,
         outputMax: Double = 1.0,
-        emaAlpha: Double = 0.28,
-        dAlpha: Double = 0.22,
-        expo: Double = 0.28,
-        maxSlewPerSec: Double = 1.6,
-        integralLimit: Double = 0.30
+        emaAlpha: Double = 0.35,
+        dAlpha: Double = 0.25,
+        expo: Double = 0.0,
+        maxSlewPerSec: Double = 1.8,
+        integralLimit: Double = 0.35
     ) {
         self.kp = kp
         self.ki = ki
@@ -129,7 +130,6 @@ public final class PIDAxisController {
     public func update(rawError: Double, dt: Double) -> Double {
         guard dt > 1e-4 else { return prevOutput }
 
-        // 1. Filtro EMA del error escalado por dt respecto a 20 Hz
         let currentFiltered: Double
         if let existing = filteredError {
             let alphaDt = 1.0 - pow(1.0 - emaAlpha, dt * 20.0)
@@ -140,29 +140,25 @@ public final class PIDAxisController {
         }
         filteredError = currentFiltered
 
-        // 2. Zona muerta central continua (sin salto de escalon)
         let effectiveErr: Double
         if abs(currentFiltered) <= deadband {
             effectiveErr = 0.0
-            integral *= 0.88
+            integral *= 0.85
         } else {
             let sign = currentFiltered > 0.0 ? 1.0 : -1.0
             effectiveErr = currentFiltered - sign * deadband
         }
 
-        // 3. Derivada filtrada de paso bajo (cero latigazos entre cuadros de YOLO)
         let rawDeriv = (currentFiltered - prevFilteredError) / dt
         prevFilteredError = currentFiltered
         let dAlphaDt = 1.0 - pow(1.0 - dAlpha, dt * 20.0)
         filteredDerivative += dAlphaDt * (rawDeriv - filteredDerivative)
 
-        // 4. Integral con anti-windup
         integral += effectiveErr * dt
         integral = max(-integralLimit, min(integralLimit, integral))
 
         let rawOut = (kp * effectiveErr) + (ki * integral) + (kd * filteredDerivative)
 
-        // 5. Curva Expo suave
         let span = max(1e-6, max(abs(outputMin), abs(outputMax)))
         var normOut = max(-1.0, min(1.0, rawOut / span))
         if expo > 0.0 {
@@ -170,7 +166,6 @@ public final class PIDAxisController {
         }
         var shapedOut = max(outputMin, min(outputMax, normOut * span))
 
-        // 6. Rampa maxima de aceleracion (Slew Rate Limiter)
         let maxDelta = maxSlewPerSec * dt
         let delta = shapedOut - prevOutput
         if abs(delta) > maxDelta {
@@ -186,180 +181,206 @@ public final class PIDAxisController {
     }
 }
 
-/// Coordinador de 4 ejes + Gimbal para el Mavic Mini 1
-/// Calibrado por defecto para mantener 1.5 metros de distancia (targetPersonHeightRatio = 0.58)
-/// y adaptar la velocidad del dron a la velocidad de la persona.
+/// Coordinador de Persecucion de 4 ejes + Gimbal para el Mavic Mini 1
 public final class DroneFlightController {
-    public static let minTargetHeightRatio: Double = 0.12 // ~7.2 metros (lejos)
-    public static let maxTargetHeightRatio: Double = 0.78 // ~1.1 metros (muy cerca)
+    public static let minTargetDistanceM: Double = 1.00
+    public static let maxTargetDistanceM: Double = 8.00
 
-    public private(set) var targetPersonHeightRatio: Double
-    public var currentGimbalPitchDeg: Double = -10.0
-    public var maxSpeedLimitMS: Double = 0.55
-    public var maxYawLimitDegS: Double = 34.0
+    /// Distancia objetivo exacta en metros (por defecto 1.50 m como pidio el piloto)
+    public private(set) var targetDistanceMeters: Double
+    public var currentGimbalPitchDeg: Double = -12.0
+    public var maxSpeedLimitMS: Double = 1.30
+    public var maxYawLimitDegS: Double = 58.0
     public var invertPitchAxis: Bool = false
     public var invertYawRollAxis: Bool = false
-    private var prevBboxH: Double?
+
+    private var smoothedPitchOut: Double = 0.0
 
     public let yawPID: PIDAxisController
-    public let pitchPID: PIDAxisController
     public let rollPID: PIDAxisController
     public let gimbalPID: PIDAxisController
 
-    public init(targetPersonHeightRatio: Double = 0.58) {
-        self.targetPersonHeightRatio = max(
-            Self.minTargetHeightRatio,
-            min(Self.maxTargetHeightRatio, targetPersonHeightRatio)
+    public init(targetDistanceMeters: Double = 1.50) {
+        self.targetDistanceMeters = max(
+            Self.minTargetDistanceM,
+            min(Self.maxTargetDistanceM, targetDistanceMeters)
         )
 
+        // Yaw agil (hasta 75 deg/s) para que no pierdas encuadre al rodear al dron a 1.5m
         self.yawPID = PIDAxisController(
-            kp: 68.0,
-            ki: 1.2,
+            kp: 95.0,
+            ki: 1.5,
             kd: 14.0,
-            deadband: 0.045,
+            deadband: 0.032,
             outputMin: -MavicMiniConstants.maxSafeYawRateDegS,
             outputMax: MavicMiniConstants.maxSafeYawRateDegS,
-            emaAlpha: 0.35,
-            dAlpha: 0.25,
-            expo: 0.25,
-            maxSlewPerSec: 70.0
+            emaAlpha: 0.45,
+            dAlpha: 0.28,
+            expo: 0.12,
+            maxSlewPerSec: 120.0
         )
 
-        self.pitchPID = PIDAxisController(
-            kp: 2.6,
-            ki: 0.05,
-            kd: 0.65,
-            deadband: 0.035,
-            outputMin: -MavicMiniConstants.maxSafeAutonomousSpeedMS,
-            outputMax: MavicMiniConstants.maxSafeAutonomousSpeedMS,
-            emaAlpha: 0.32,
-            dAlpha: 0.25,
-            expo: 0.20,
-            maxSlewPerSec: 1.10
-        )
-
+        // Roll lateral suave que acompana giros cerrados
         self.rollPID = PIDAxisController(
-            kp: 0.85,
+            kp: 1.15,
             ki: 0.0,
-            kd: 0.20,
-            deadband: 0.060,
-            outputMin: -0.45,
-            outputMax: 0.45,
-            emaAlpha: 0.28,
+            kd: 0.22,
+            deadband: 0.048,
+            outputMin: -0.75,
+            outputMax: 0.75,
+            emaAlpha: 0.35,
             dAlpha: 0.22,
-            expo: 0.30,
-            maxSlewPerSec: 0.80
+            expo: 0.20,
+            maxSlewPerSec: 1.25
         )
 
+        // Gimbal vertical agil para mantener tu pecho siempre centrado en Y
         self.gimbalPID = PIDAxisController(
-            kp: 22.0,
+            kp: 32.0,
             ki: 0.0,
-            kd: 4.0,
-            deadband: 0.050,
-            outputMin: -18.0,
-            outputMax: 18.0,
-            emaAlpha: 0.30,
+            kd: 5.0,
+            deadband: 0.040,
+            outputMin: -28.0,
+            outputMax: 28.0,
+            emaAlpha: 0.40,
             dAlpha: 0.25,
-            expo: 0.20,
-            maxSlewPerSec: 35.0
+            expo: 0.10,
+            maxSlewPerSec: 55.0
         )
     }
 
     public var targetDistanceMetersApprox: Double {
-        FlightMath.estimatePersonDistanceMeters(bboxHeightRatio: targetPersonHeightRatio)
+        (targetDistanceMeters * 10.0).rounded() / 10.0
     }
 
     @discardableResult
     public func adjustFollowDistance(makeFarther: Bool) -> Double {
-        // Ajustar distancia en pasos comodos (~0.25m cerca de 1.5m)
-        let step = makeFarther ? -0.05 : +0.05
-        targetPersonHeightRatio = max(
-            Self.minTargetHeightRatio,
-            min(Self.maxTargetHeightRatio, targetPersonHeightRatio + step)
+        let step = makeFarther ? 0.25 : -0.25
+        targetDistanceMeters = max(
+            Self.minTargetDistanceM,
+            min(Self.maxTargetDistanceM, (targetDistanceMeters + step))
+        )
+        return targetDistanceMetersApprox
+    }
+
+    /// Permite fijar tu distancia actual frente al dron como la nueva referencia exacta!
+    @discardableResult
+    public func lockTargetDistance(_ meters: Double) -> Double {
+        targetDistanceMeters = max(
+            Self.minTargetDistanceM,
+            min(Self.maxTargetDistanceM, meters)
         )
         return targetDistanceMetersApprox
     }
 
     public func resetAll() {
         yawPID.reset()
-        pitchPID.reset()
         rollPID.reset()
         gimbalPID.reset()
-        prevBboxH = nil
+        smoothedPitchOut = 0.0
     }
 
-    /// Seguimiento a 1.5m con enclavamiento cuando estas quieto y velocidad proporcional a la tuya
+    /// Controlador de Persecucion Real:
+    /// - Mantiene 1.50m (o targetDistanceMeters).
+    /// - Quieto (0.0 m/s) si estas dentro de +-14 cm y sin caminar.
+    /// - Iguala tu velocidad real en m/s cuando te alejas o te acercas.
     public func computeFollowPerson(
         cx: Double,
         cy: Double,
-        bboxH: Double,
-        vx: Double = 0.0,
-        vy: Double = 0.0,
+        estimatedDistM: Double,
+        vx: Double,
+        vy: Double,
+        radialVelocityMS: Double,
+        droneAltitudeM: Double,
         dt: Double
     ) -> VirtualStickCommand {
-        let safeDt = max(1e-3, dt)
+        let safeDt = max(1e-3, min(0.20, dt))
         let dirSign = invertYawRollAxis ? -1.0 : 1.0
         let pitchSign = invertPitchAxis ? -1.0 : 1.0
 
-        // Velocidad radial aparente (que tan rapido te alejas o acercas)
-        let dhDt: Double
-        if let prevH = prevBboxH {
-            dhDt = (bboxH - prevH) / safeDt
-        } else {
-            dhDt = 0.0
-        }
-        prevBboxH = bboxH
-
+        // 1. Giro Yaw + acompanamiento lateral Roll con feed-forward de tu velocidad lateral vx
         let errorX = (cx - 0.5) * dirSign
-        var yawCmd = yawPID.update(rawError: errorX, dt: safeDt)
-        var rollCmd = rollPID.update(rawError: errorX, dt: safeDt)
+        var yawCmd = yawPID.update(rawError: errorX, dt: safeDt) + (vx * dirSign * 28.0)
+        var rollCmd = rollPID.update(rawError: errorX, dt: safeDt) + (vx * dirSign * 0.35)
 
-        // Feed-forward de velocidad lateral de la persona: si te mueves rapido de lado, reacciona a tu velocidad
-        yawCmd += (vx * dirSign) * 24.0
-        rollCmd += (vx * dirSign) * 0.35
+        // Si estas muy al borde de la pantalla (> 28%), priorizar girar rapido hacia ti antes que desplazarse de lado
+        if abs(errorX) > 0.28 {
+            rollCmd *= 0.35
+        }
 
-        // Error de distancia respecto a 1.5m (targetPersonHeightRatio = 0.58)
-        let sizeError = targetPersonHeightRatio - bboxH
-        let personIsStill = abs(vx) < 0.06 && abs(dhDt) < 0.04
-        let withinHoldZone = abs(sizeError) < 0.045 // ~1.38m a 1.63m
+        // 2. Control Metrico Directo de Distancia (distErrorM > 0 significa estas mas lejos de 1.5m -> AVANZAR!)
+        let distErrorM = estimatedDistM - targetDistanceMeters
+        let isStationary = abs(radialVelocityMS) < 0.16 && abs(vx) < 0.08
+        let withinHoldBand = abs(distErrorM) <= 0.14 // 1.36 m .. 1.64 m
 
-        var pitchCmd: Double
-        if withinHoldZone && personIsStill {
-            // Si te quedas quieto a ~1.5 metros, el dron se clava en hover (0.0 m/s)
-            pitchPID.reset()
-            pitchCmd = 0.0
-            if abs(errorX) < 0.055 {
+        var desiredPitchMS: Double
+        if withinHoldBand && isStationary {
+            desiredPitchMS = 0.0
+            if abs(errorX) < 0.045 {
                 yawCmd = 0.0
                 rollCmd = 0.0
             }
         } else {
-            // Combinar error de posicion + feed-forward de tu velocidad de alejamiento (-dhDt)
-            let velocityFeedForward = (-dhDt) * 0.55
-            let rawPitch = pitchPID.update(rawError: sizeError * 0.55, dt: safeDt) + velocityFeedForward
-            pitchCmd = rawPitch * pitchSign
+            // Ley PD en metros reales:
+            // - kpDist (0.92 s^-1): a 2.5m (error +1.0m) empuja a +0.92 m/s
+            // - kvDist (0.78): suma directamente el 78% de tu velocidad de caminata!
+            let kpDist = 0.92
+            let kvDist = 0.78
+            var rawSpeed = (kpDist * distErrorM) + (kvDist * radialVelocityMS)
+
+            // Si apenas estas saliendo del borde de la camara (> 36% descentrado), moderar avance para no rebasarte mientras gira
+            if abs(errorX) > 0.36 && rawSpeed > 0.0 {
+                rawSpeed *= 0.45
+            }
+
+            // En reversa (cuando tu caminas hacia el dron a < 1.5m), retroceder suave y controlado (hasta 0.95 m/s)
+            let maxReverse = min(0.95, maxSpeedLimitMS * 0.80)
+            rawSpeed = max(-maxReverse, min(maxSpeedLimitMS, rawSpeed))
+            desiredPitchMS = rawSpeed * pitchSign
         }
 
-        // Aplicar limites del Modo de Velocidad seleccionado por el usuario (Cine / Normal / Sport)
-        pitchCmd = max(-maxSpeedLimitMS, min(maxSpeedLimitMS, pitchCmd))
-        rollCmd = max(-maxSpeedLimitMS * 0.7, min(maxSpeedLimitMS * 0.7, rollCmd))
-        yawCmd = max(-maxYawLimitDegS, min(maxYawLimitDegS, yawCmd))
+        // Rampa suave de aceleracion longitudinal (1.8 m/s^2) para vuelo firme y sin latigazos
+        let maxPitchDelta = 1.85 * safeDt
+        let deltaP = desiredPitchMS - smoothedPitchOut
+        if abs(deltaP) > maxPitchDelta {
+            smoothedPitchOut += (deltaP > 0 ? maxPitchDelta : -maxPitchDelta)
+        } else {
+            smoothedPitchOut = desiredPitchMS
+        }
+        if desiredPitchMS == 0.0 && abs(smoothedPitchOut) < 0.04 {
+            smoothedPitchOut = 0.0
+        }
 
-        let errorY = 0.50 - cy
+        // 3. Aplicar topes del Modo de Velocidad activo
+        let finalPitch = max(-maxSpeedLimitMS, min(maxSpeedLimitMS, smoothedPitchOut))
+        let finalRoll = max(-maxSpeedLimitMS * 0.65, min(maxSpeedLimitMS * 0.65, rollCmd))
+        let finalYaw = max(-maxYawLimitDegS, min(maxYawLimitDegS, yawCmd))
+
+        // 4. Encuadre vertical: Gimbal + Asistencia suave de Altura si subes/bajas pendiente
+        let errorY = 0.48 - cy
         let gimbalRate = gimbalPID.update(rawError: errorY, dt: safeDt)
-        currentGimbalPitchDeg = max(-80.0, min(0.0, currentGimbalPitchDeg + gimbalRate * safeDt))
+        currentGimbalPitchDeg = max(-78.0, min(0.0, currentGimbalPitchDeg + gimbalRate * safeDt))
+
+        var throttleCmd: Double = 0.0
+        if currentGimbalPitchDeg > -3.0 && cy < 0.36 {
+            // Estas mas arriba que el horizonte de la camara -> subir dron suavemente
+            throttleCmd = 0.22
+        } else if currentGimbalPitchDeg < -48.0 && estimatedDistM < 2.5 && droneAltitudeM > 1.7 {
+            // El dron quedo muy alto mirando casi picado a 1.5m -> bajar suavemente a altura de ojos/pecho
+            throttleCmd = -0.18
+        }
 
         return VirtualStickCommand(
-            pitch: (pitchCmd * 1000).rounded() / 1000,
-            roll: (rollCmd * 1000).rounded() / 1000,
-            yaw: (yawCmd * 100).rounded() / 100,
-            throttle: 0.0,
+            pitch: (finalPitch * 1000).rounded() / 1000,
+            roll: (finalRoll * 1000).rounded() / 1000,
+            yaw: (finalYaw * 100).rounded() / 100,
+            throttle: throttleCmd,
             yawIsAngleMode: false,
-            yawVisualRateNorm: yawCmd / MavicMiniConstants.maxSafeYawRateDegS,
+            yawVisualRateNorm: finalYaw / MavicMiniConstants.maxSafeYawRateDegS,
             gimbalPitchDeg: (currentGimbalPitchDeg * 10).rounded() / 10
         )
     }
 
-    /// Frena el dron en hover y centra con Yaw + Gimbal un foco de humo/fuego
     public func computeCenterTargetHover(
         cx: Double,
         cy: Double,
